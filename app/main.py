@@ -35,12 +35,12 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] (%(name)s) %(message)s",
 )
-logger = logging.getLogger("DualArmController")
+logger = logging.getLogger("Collarms")
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Dual Robotic Arm Controller Desktop Application",
+        description="Collarms - Dual Robotic Arm Control System",
     )
     parser.add_argument(
         "--fake",
@@ -75,7 +75,7 @@ def load_stylesheet() -> str:
 
 def main() -> int:
     args = parse_args()
-    logger.info("Initializing Dual Robotic Arm Controller...")
+    logger.info("Initializing Collarms Control System...")
 
     # 1. Load Configuration
     config = storage.load_config()
@@ -126,8 +126,8 @@ def main() -> int:
 
     # 4. Initialize Qt Application
     app = QApplication(sys.argv)
-    app.setApplicationName("DualArmController")
-    app.setOrganizationName("RobotArm")
+    app.setApplicationName("Collarms")
+    app.setOrganizationName("Collarms")
 
     # Set icon
     icon_path = PROJECT_ROOT / "app" / "ui" / "resources" / "icon.png"

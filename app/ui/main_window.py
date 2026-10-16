@@ -69,7 +69,7 @@ class MainWindow(QMainWindow):
         self.signals = BridgeSignals()
         self._init_backend_hooks()
 
-        self.setWindowTitle("Dual Robotic Arm Controller")
+        self.setWindowTitle("Collarms")
         self.resize(1280, 800)
         self.setMinimumSize(1024, 680)
 

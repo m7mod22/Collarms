@@ -1,4 +1,4 @@
-# PROJECT CONTEXT: Dual Robotic Arm Control System
+# PROJECT CONTEXT: Collarms - Dual Robotic Arm Control System
 
 I'm building a control application for two robotic arms, and I want you to understand the full architecture before helping me with any part of it. Read this entire spec first. When I ask you to write code or make decisions later, follow the structure and rules below exactly — don't propose a different architecture unless I ask you to.
 
@@ -159,3 +159,22 @@ User data (outside the project tree, managed only by storage.py):
 - If I ask for a feature that would break this structure (e.g., a widget calling the serial port directly), point that out before writing the code.
 - If something about the hardware, wiring, or a specific joint count isn't specified above and matters for what I'm asking, ask me rather than assuming.
 - Prefer small, testable modules over monoliths, matching the file breakdown above.
+
+## 9. Current Implementation Status
+
+As of October 2026, the foundational layer of **Collarms** is fully operational and verified:
+
+1. **System Identity**: Application renamed to **Collarms** across desktop launchers, GUI headers, and CLI aliases (`collarms` and `robotarm`).
+2. **Workcell Reference Frame**: Updated in `arms.yaml.template` — both Arm A and Arm B are positioned relative to the central table origin $(0, 0, 0)$.
+3. **Storage & XDG Management**: Complete in `app/core/storage.py` (`PointRecord`, `ProgramRecord`, atomic file writes, auto-bootstrap).
+4. **Serial Protocol Contract**: Fully specified in `arduino_firmware/README.md` and encoded/decoded via `app/core/protocol.py`.
+5. **Command Gate & Safety Engine**: `app/core/gate.py` implemented as the single motion chokepoint with persistent E-Stop latch and `SAFE`/`SLOW`/`STOP` speed governance.
+6. **Hardware Links**: `app/core/arm_link.py` provides `SerialArmLink` for physical USB serial links and `FakeArmLink` (50 Hz multi-joint simulation for headless development).
+7. **UI Shell & Desktop Integration**: `app/ui/main_window.py` and `app/ui/resources/style.qss` running with live interactive jog controls, E-Stop latch, and serial terminal console. `packaging/setup_all.sh` provides one-command automated installation on Ubuntu 22.04/24.04.
+8. **Automated Verification**: 10 unit tests passing (`run_tests.sh`).
+9. **Next Development Roadmap**:
+   - ROS2 robot description URDF (`ros2_ws/src/arm_description/urdf/robot.urdf`) & standalone Python kinematics (`app/core/kinematics.py`).
+   - MoveIt2 collision checking node (`collision_monitor_node.py`) and ROS2 bridge (`app/core/ros_client.py`).
+   - UI modes expansion (`teach_mode.py`, `program_mode.py`, `monitor_mode.py`).
+   - Arduino Mega firmware implementation (`arm_a.ino`, `arm_b.ino`).
+

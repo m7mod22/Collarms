@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Dual Robotic Arm Control System - Desktop Installation Script
+# Collarms - Dual Robotic Arm Control System - Desktop Installation Script
 # ==============================================================================
 # Installs the desktop application shortcut, launcher binary symlink, and icon:
 # 1. In ~/.local/share/applications/ (appears in Ubuntu Application Menu / Dash)
 # 2. On ~/Desktop/ (double-clickable icon on your physical desktop screen)
-# 3. In ~/.local/bin/ (run via terminal as 'robotarm')
+# 3. In ~/.local/bin/ (run via terminal as 'collarms' or 'robotarm')
 # ==============================================================================
 
 set -euo pipefail
@@ -19,7 +19,7 @@ ICONS_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/icons"
 BIN_DIR="$HOME/.local/bin"
 DESKTOP_DIR="$HOME/Desktop"
 
-echo "==> Installing Dual Robotic Arm Control System..."
+echo "==> Installing Collarms - Dual Robotic Arm Control System..."
 
 # 1. Ensure launcher script is executable
 chmod +x "$LAUNCHER_PATH"
@@ -32,18 +32,20 @@ mkdir -p "$ICONS_DIR/hicolor/128x128/apps"
 mkdir -p "$ICONS_DIR/hicolor/256x256/apps"
 mkdir -p "$ICONS_DIR/hicolor/512x512/apps"
 
-# 3. Create CLI symlink in ~/.local/bin for terminal execution
+# 3. Create CLI symlinks in ~/.local/bin
+ln -sf "$LAUNCHER_PATH" "$BIN_DIR/collarms"
 ln -sf "$LAUNCHER_PATH" "$BIN_DIR/robotarm"
-echo "  [+] CLI command linked: $BIN_DIR/robotarm -> $LAUNCHER_PATH"
+echo "  [+] CLI commands linked: $BIN_DIR/collarms and $BIN_DIR/robotarm -> $LAUNCHER_PATH"
 
 # 4. Install Application Icon into standard hicolor directories
 if [ -s "$ICON_PATH" ]; then
+    cp "$ICON_PATH" "$ICONS_DIR/collarms.png"
     cp "$ICON_PATH" "$ICONS_DIR/robotarm.png"
-    cp "$ICON_PATH" "$ICONS_DIR/hicolor/128x128/apps/robotarm.png"
-    cp "$ICON_PATH" "$ICONS_DIR/hicolor/256x256/apps/robotarm.png"
-    cp "$ICON_PATH" "$ICONS_DIR/hicolor/512x512/apps/robotarm.png"
-    ICON_NAME="robotarm"
-    ICON_DESKTOP_PATH="$ICONS_DIR/hicolor/128x128/apps/robotarm.png"
+    cp "$ICON_PATH" "$ICONS_DIR/hicolor/128x128/apps/collarms.png"
+    cp "$ICON_PATH" "$ICONS_DIR/hicolor/256x256/apps/collarms.png"
+    cp "$ICON_PATH" "$ICONS_DIR/hicolor/512x512/apps/collarms.png"
+    ICON_NAME="collarms"
+    ICON_DESKTOP_PATH="$ICONS_DIR/hicolor/128x128/apps/collarms.png"
     echo "  [+] Application icon installed into hicolor theme."
 else
     ICON_NAME="applications-engineering"
@@ -52,52 +54,49 @@ else
 fi
 
 # 5. Generate .desktop Entry Content (Exec MUST be quoted to handle directory spaces)
-cat <<EOF > "$APPLICATIONS_DIR/robotarm.desktop"
+make_desktop_file() {
+    cat <<EOF
 [Desktop Entry]
 Version=1.0
 Type=Application
-Name=Dual Arm Controller
-GenericName=Robotic Arm Control System
+Name=Collarms
+GenericName=Dual Robotic Arm Control System
 Comment=Precision motion control and collision avoidance for dual robotic arms
 Exec="$LAUNCHER_PATH" %U
-Icon=$ICON_NAME
+Icon=$1
 Terminal=false
 Categories=Development;Engineering;
 StartupNotify=true
-StartupWMClass=DualArmController
-Keywords=robot;arm;stepper;control;kinematics;moveit;ros2;dual;
+StartupWMClass=Collarms
+Keywords=robot;arm;stepper;control;kinematics;moveit;ros2;dual;collarms;
 EOF
+}
 
+# 6. Install to System Application Menu (~/.local/share/applications/)
+make_desktop_file "$ICON_NAME" > "$APPLICATIONS_DIR/collarms.desktop"
+chmod +x "$APPLICATIONS_DIR/collarms.desktop"
+# Keep robotarm.desktop updated for backwards compatibility
+make_desktop_file "$ICON_NAME" > "$APPLICATIONS_DIR/robotarm.desktop"
 chmod +x "$APPLICATIONS_DIR/robotarm.desktop"
-echo "  [+] Installed to Applications Menu: $APPLICATIONS_DIR/robotarm.desktop"
+echo "  [+] Installed to Applications Menu: $APPLICATIONS_DIR/collarms.desktop"
 
-# 6. Install to Physical Desktop Screen (~/Desktop/)
+# 7. Install to Physical Desktop Screen (~/Desktop/)
 if [ -d "$DESKTOP_DIR" ]; then
-    cat <<EOF > "$DESKTOP_DIR/robotarm.desktop"
-[Desktop Entry]
-Version=1.0
-Type=Application
-Name=Dual Arm Controller
-GenericName=Robotic Arm Control System
-Comment=Precision motion control and collision avoidance for dual robotic arms
-Exec="$LAUNCHER_PATH" %U
-Icon=$ICON_DESKTOP_PATH
-Terminal=false
-Categories=Development;Engineering;
-StartupNotify=true
-StartupWMClass=DualArmController
-Keywords=robot;arm;stepper;control;kinematics;moveit;ros2;dual;
-EOF
+    make_desktop_file "$ICON_DESKTOP_PATH" > "$DESKTOP_DIR/collarms.desktop"
+    chmod +x "$DESKTOP_DIR/collarms.desktop"
+    # Keep robotarm.desktop updated or replace it
+    make_desktop_file "$ICON_DESKTOP_PATH" > "$DESKTOP_DIR/robotarm.desktop"
     chmod +x "$DESKTOP_DIR/robotarm.desktop"
     
     # Mark as trusted in GNOME so it allows direct launching
     if command -v gio >/dev/null 2>&1; then
+        gio set "$DESKTOP_DIR/collarms.desktop" metadata::trusted true >/dev/null 2>&1 || true
         gio set "$DESKTOP_DIR/robotarm.desktop" metadata::trusted true >/dev/null 2>&1 || true
     fi
-    echo "  [+] Desktop screen icon created: $DESKTOP_DIR/robotarm.desktop"
+    echo "  [+] Desktop screen icon created: $DESKTOP_DIR/collarms.desktop"
 fi
 
-# 7. Update caches
+# 8. Update caches
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -f -t "$ICONS_DIR/hicolor" >/dev/null 2>&1 || true
 fi
@@ -108,6 +107,6 @@ fi
 
 echo ""
 echo "==> Installation complete!"
-echo "    - Double-click the 'Dual Arm Controller' icon on your Desktop"
-echo "    - Or search 'Dual Arm' in your Ubuntu Application Menu"
-echo "    - Or type 'robotarm' in any terminal"
+echo "    - Double-click the 'Collarms' icon on your Desktop"
+echo "    - Or search 'Collarms' in your Ubuntu Application Menu"
+echo "    - Or type 'collarms' (or 'robotarm') in any terminal"
