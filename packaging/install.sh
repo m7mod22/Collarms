@@ -28,60 +28,80 @@ chmod +x "$LAUNCHER_PATH"
 mkdir -p "$APPLICATIONS_DIR"
 mkdir -p "$ICONS_DIR"
 mkdir -p "$BIN_DIR"
+mkdir -p "$ICONS_DIR/hicolor/128x128/apps"
+mkdir -p "$ICONS_DIR/hicolor/256x256/apps"
+mkdir -p "$ICONS_DIR/hicolor/512x512/apps"
 
 # 3. Create CLI symlink in ~/.local/bin for terminal execution
 ln -sf "$LAUNCHER_PATH" "$BIN_DIR/robotarm"
 echo "  [+] CLI command linked: $BIN_DIR/robotarm -> $LAUNCHER_PATH"
 
-# 4. Install Application Icon
+# 4. Install Application Icon into standard hicolor directories
 if [ -s "$ICON_PATH" ]; then
     cp "$ICON_PATH" "$ICONS_DIR/robotarm.png"
-    ICON_ENTRY="$ICON_PATH"
-    echo "  [+] Application icon installed: $ICONS_DIR/robotarm.png"
+    cp "$ICON_PATH" "$ICONS_DIR/hicolor/128x128/apps/robotarm.png"
+    cp "$ICON_PATH" "$ICONS_DIR/hicolor/256x256/apps/robotarm.png"
+    cp "$ICON_PATH" "$ICONS_DIR/hicolor/512x512/apps/robotarm.png"
+    ICON_NAME="robotarm"
+    ICON_DESKTOP_PATH="$ICONS_DIR/hicolor/128x128/apps/robotarm.png"
+    echo "  [+] Application icon installed into hicolor theme."
 else
-    ICON_ENTRY="applications-engineering"
-    echo "  [*] Using fallback system icon: $ICON_ENTRY"
+    ICON_NAME="applications-engineering"
+    ICON_DESKTOP_PATH="applications-engineering"
+    echo "  [*] Using fallback system icon: $ICON_NAME"
 fi
 
-# 5. Generate .desktop Entry Content
-make_desktop_file() {
-    cat <<EOF
+# 5. Generate .desktop Entry Content (Exec MUST be quoted to handle directory spaces)
+cat <<EOF > "$APPLICATIONS_DIR/robotarm.desktop"
 [Desktop Entry]
 Version=1.0
 Type=Application
 Name=Dual Arm Controller
 GenericName=Robotic Arm Control System
 Comment=Precision motion control and collision avoidance for dual robotic arms
-Exec=$LAUNCHER_PATH
-Icon=$ICON_ENTRY
+Exec="$LAUNCHER_PATH" %U
+Icon=$ICON_NAME
 Terminal=false
-Categories=Development;Engineering;Robotics;
+Categories=Development;Engineering;
 StartupNotify=true
 StartupWMClass=DualArmController
-Keywords=robot;arm;stepper;control;kinematics;moveit;ros2;
+Keywords=robot;arm;stepper;control;kinematics;moveit;ros2;dual;
 EOF
-}
 
-# 6. Install to System Application Menu (~/.local/share/applications/)
-APP_MENU_ENTRY="$APPLICATIONS_DIR/robotarm.desktop"
-make_desktop_file > "$APP_MENU_ENTRY"
-chmod +x "$APP_MENU_ENTRY"
-echo "  [+] Installed to Applications Menu: $APP_MENU_ENTRY"
+chmod +x "$APPLICATIONS_DIR/robotarm.desktop"
+echo "  [+] Installed to Applications Menu: $APPLICATIONS_DIR/robotarm.desktop"
 
-# 7. Install to Physical Desktop Screen (~/Desktop/)
+# 6. Install to Physical Desktop Screen (~/Desktop/)
 if [ -d "$DESKTOP_DIR" ]; then
-    DESKTOP_SCREEN_ENTRY="$DESKTOP_DIR/robotarm.desktop"
-    make_desktop_file > "$DESKTOP_SCREEN_ENTRY"
-    chmod +x "$DESKTOP_SCREEN_ENTRY"
+    cat <<EOF > "$DESKTOP_DIR/robotarm.desktop"
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Dual Arm Controller
+GenericName=Robotic Arm Control System
+Comment=Precision motion control and collision avoidance for dual robotic arms
+Exec="$LAUNCHER_PATH" %U
+Icon=$ICON_DESKTOP_PATH
+Terminal=false
+Categories=Development;Engineering;
+StartupNotify=true
+StartupWMClass=DualArmController
+Keywords=robot;arm;stepper;control;kinematics;moveit;ros2;dual;
+EOF
+    chmod +x "$DESKTOP_DIR/robotarm.desktop"
     
-    # Mark as trusted in GNOME so it allows direct launching without right-clicking
+    # Mark as trusted in GNOME so it allows direct launching
     if command -v gio >/dev/null 2>&1; then
-        gio set "$DESKTOP_SCREEN_ENTRY" metadata::trusted true >/dev/null 2>&1 || true
+        gio set "$DESKTOP_DIR/robotarm.desktop" metadata::trusted true >/dev/null 2>&1 || true
     fi
-    echo "  [+] Desktop screen icon created: $DESKTOP_SCREEN_ENTRY"
+    echo "  [+] Desktop screen icon created: $DESKTOP_DIR/robotarm.desktop"
 fi
 
-# 8. Update desktop database
+# 7. Update caches
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -f -t "$ICONS_DIR/hicolor" >/dev/null 2>&1 || true
+fi
+
 if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$APPLICATIONS_DIR" >/dev/null 2>&1 || true
 fi
