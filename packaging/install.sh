@@ -73,25 +73,21 @@ EOF
 }
 
 # 6. Install to System Application Menu (~/.local/share/applications/)
+# Remove legacy robotarm.desktop to prevent duplicate icons
+rm -f "$APPLICATIONS_DIR/robotarm.desktop"
 make_desktop_file "$ICON_NAME" > "$APPLICATIONS_DIR/collarms.desktop"
 chmod +x "$APPLICATIONS_DIR/collarms.desktop"
-# Keep robotarm.desktop updated for backwards compatibility
-make_desktop_file "$ICON_NAME" > "$APPLICATIONS_DIR/robotarm.desktop"
-chmod +x "$APPLICATIONS_DIR/robotarm.desktop"
 echo "  [+] Installed to Applications Menu: $APPLICATIONS_DIR/collarms.desktop"
 
 # 7. Install to Physical Desktop Screen (~/Desktop/)
 if [ -d "$DESKTOP_DIR" ]; then
+    rm -f "$DESKTOP_DIR/robotarm.desktop"
     make_desktop_file "$ICON_DESKTOP_PATH" > "$DESKTOP_DIR/collarms.desktop"
     chmod +x "$DESKTOP_DIR/collarms.desktop"
-    # Keep robotarm.desktop updated or replace it
-    make_desktop_file "$ICON_DESKTOP_PATH" > "$DESKTOP_DIR/robotarm.desktop"
-    chmod +x "$DESKTOP_DIR/robotarm.desktop"
     
     # Mark as trusted in GNOME so it allows direct launching
     if command -v gio >/dev/null 2>&1; then
         gio set "$DESKTOP_DIR/collarms.desktop" metadata::trusted true >/dev/null 2>&1 || true
-        gio set "$DESKTOP_DIR/robotarm.desktop" metadata::trusted true >/dev/null 2>&1 || true
     fi
     echo "  [+] Desktop screen icon created: $DESKTOP_DIR/collarms.desktop"
 fi
