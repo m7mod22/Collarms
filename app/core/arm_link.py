@@ -1,0 +1,369 @@
+"""Hardware communication link abstraction for Dual Robotic Arm System.
+
+Architectural Rules:
+- ZERO Qt / PySide6 imports. Pure backend logic.
+- Serial I/O runs on its own background thread, never blocking caller.
+- Provides two implementations:
+    1. SerialArmLink: Communicates over physical USB serial to Arduino Mega.
+    2. FakeArmLink: Full software simulation for headless testing and development
+       without hardware attached (triggered via --fake).
+"""
+
+from __future__ import annotations
+
+import logging
+import queue
+import threading
+import time
+from abc import ABC, abstractmethod
+from typing import Callable, List, Optional
+
+from app.core.protocol import (
+    AckResponse,
+    ArmState,
+    CommandType,
+    ErrorResponse,
+    FaultCode,
+    GetPosCommand,
+    GetStatusCommand,
+    GripperCommand,
+    HomeCommand,
+    JogCommand,
+    MoveJointsCommand,
+    PingCommand,
+    PongResponse,
+    PositionResponse,
+    ResponseType,
+    SetSpeedCommand,
+    StatusResponse,
+    StopCommand,
+    decode_line,
+    encode_command,
+)
+
+logger = logging.getLogger(__name__)
+
+ResponseListener = Callable[[ResponseType], None]
+
+
+class BaseArmLink(ABC):
+    """Abstract interface for arm communication links."""
+
+    def __init__(self, arm_name: str) -> None:
+        self.arm_name = arm_name
+        self._listeners: List[ResponseListener] = []
+        self._connected = False
+
+    def add_listener(self, listener: ResponseListener) -> None:
+        """Register a callback for incoming telemetry and responses."""
+        if listener not in self._listeners:
+            self._listeners.append(listener)
+
+    def remove_listener(self, listener: ResponseListener) -> None:
+        if listener in self._listeners:
+            self._listeners.remove(listener)
+
+    def _notify(self, response: ResponseType) -> None:
+        for listener in list(self._listeners):
+            try:
+                listener(response)
+            except Exception as exc:
+                logger.error(f"[{self.arm_name}] Error in response listener: {exc}")
+
+    @property
+    def is_connected(self) -> bool:
+        return self._connected
+
+    @abstractmethod
+    def connect(self) -> bool:
+        """Open communication link."""
+
+    @abstractmethod
+    def disconnect(self) -> None:
+        """Close communication link."""
+
+    @abstractmethod
+    def send(self, command: CommandType) -> bool:
+        """Transmit a command to the arm."""
+
+
+# ------------------------------------------------------------------------------
+# SerialArmLink (Physical Hardware Link)
+# ------------------------------------------------------------------------------
+
+class SerialArmLink(BaseArmLink):
+    """Serial communication link managing USB connection to an Arduino Mega."""
+
+    def __init__(
+        self,
+        arm_name: str,
+        port: str,
+        baudrate: int = 115200,
+        timeout_s: float = 0.1,
+    ) -> None:
+        super().__init__(arm_name)
+        self.port = port
+        self.baudrate = baudrate
+        self.timeout_s = timeout_s
+
+        self._serial: Optional[Any] = None
+        self._tx_queue: queue.Queue[str] = queue.Queue(maxsize=100)
+        self._running = False
+        self._io_thread: Optional[threading.Thread] = None
+
+    def connect(self) -> bool:
+        if self._connected:
+            return True
+
+        try:
+            import serial
+            self._serial = serial.Serial(
+                port=self.port,
+                baudrate=self.baudrate,
+                timeout=self.timeout_s,
+            )
+            self._connected = True
+            self._running = True
+
+            self._io_thread = threading.Thread(
+                target=self._io_loop,
+                name=f"SerialIO-{self.arm_name}",
+                daemon=True,
+            )
+            self._io_thread.start()
+            logger.info(f"[{self.arm_name}] Connected on {self.port} at {self.baudrate} baud.")
+            return True
+        except Exception as exc:
+            logger.error(f"[{self.arm_name}] Failed to connect on {self.port}: {exc}")
+            self._connected = False
+            self._serial = None
+            return False
+
+    def disconnect(self) -> None:
+        self._running = False
+        if self._io_thread and self._io_thread.is_alive():
+            self._io_thread.join(timeout=1.0)
+
+        if self._serial:
+            try:
+                self._serial.close()
+            except Exception:
+                pass
+            self._serial = None
+
+        self._connected = False
+        logger.info(f"[{self.arm_name}] Disconnected.")
+
+    def send(self, command: CommandType) -> bool:
+        if not self._connected:
+            return False
+
+        wire_str = encode_command(command)
+        try:
+            self._tx_queue.put_nowait(wire_str)
+            return True
+        except queue.Full:
+            logger.warning(f"[{self.arm_name}] TX queue full, dropping command: {wire_str.strip()}")
+            return False
+
+    def _io_loop(self) -> None:
+        """Background thread handling continuous RX and queued TX."""
+        while self._running and self._serial and self._serial.is_open:
+            # 1. Handle Transmit
+            while not self._tx_queue.empty():
+                try:
+                    payload = self._tx_queue.get_nowait()
+                    self._serial.write(payload.encode("ascii", errors="replace"))
+                    self._serial.flush()
+                except Exception as exc:
+                    logger.error(f"[{self.arm_name}] TX write error: {exc}")
+                    break
+
+            # 2. Handle Receive
+            try:
+                raw_line = self._serial.readline()
+                if raw_line:
+                    line_str = raw_line.decode("ascii", errors="ignore").strip()
+                    if line_str:
+                        response = decode_line(line_str)
+                        if response:
+                            self._notify(response)
+            except Exception as exc:
+                logger.error(f"[{self.arm_name}] RX read error: {exc}")
+                time.sleep(0.01)
+
+            time.sleep(0.001)
+
+
+# ------------------------------------------------------------------------------
+# FakeArmLink (Simulation & Headless Testing)
+# ------------------------------------------------------------------------------
+
+class FakeArmLink(BaseArmLink):
+    """Software simulated arm link for testing without hardware connected."""
+
+    def __init__(
+        self,
+        arm_name: str,
+        initial_angles: Optional[List[float]] = None,
+        joint_count: int = 6,
+    ) -> None:
+        super().__init__(arm_name)
+        self.joint_count = joint_count
+        self.current_angles: List[float] = (
+            list(initial_angles) if initial_angles else [0.0] * joint_count
+        )
+        self.target_angles: List[float] = list(self.current_angles)
+        self.jog_velocities: List[float] = [0.0] * joint_count
+
+        self.speed_deg_s: float = 30.0
+        self.speed_scale: float = 1.0
+        self.state: ArmState = ArmState.IDLE
+        self.fault_code: FaultCode = FaultCode.NONE
+        self.gripper_position: int = 0
+
+        self._running = False
+        self._sim_thread: Optional[threading.Thread] = None
+        self._lock = threading.Lock()
+
+    def connect(self) -> bool:
+        if self._connected:
+            return True
+
+        self._connected = True
+        self._running = True
+        self._sim_thread = threading.Thread(
+            target=self._sim_loop,
+            name=f"FakeSim-{self.arm_name}",
+            daemon=True,
+        )
+        self._sim_thread.start()
+        logger.info(f"[{self.arm_name}] FakeArmLink connected in simulation mode.")
+        return True
+
+    def disconnect(self) -> None:
+        self._running = False
+        if self._sim_thread and self._sim_thread.is_alive():
+            self._sim_thread.join(timeout=1.0)
+        self._connected = False
+        logger.info(f"[{self.arm_name}] FakeArmLink disconnected.")
+
+    def send(self, command: CommandType) -> bool:
+        if not self._connected:
+            return False
+
+        with self._lock:
+            if isinstance(command, PingCommand):
+                self._notify(PongResponse(seq=command.seq))
+                return True
+
+            elif isinstance(command, MoveJointsCommand):
+                angles = list(command.joint_angles_deg)
+                if len(angles) < self.joint_count:
+                    angles.extend([0.0] * (self.joint_count - len(angles)))
+                self.target_angles = angles[:self.joint_count]
+                self.speed_deg_s = command.speed_deg_s
+                # Zero out jogging
+                self.jog_velocities = [0.0] * self.joint_count
+                self.state = ArmState.MOVING
+                self._notify(AckResponse(command="MOVE", message="Trajectory started"))
+                return True
+
+            elif isinstance(command, JogCommand):
+                idx = command.joint_id - 1
+                if 0 <= idx < self.joint_count:
+                    self.jog_velocities[idx] = command.velocity_deg_s
+                    # If any jog velocity is active, set state to JOGGING
+                    any_jog = any(abs(v) > 1e-3 for v in self.jog_velocities)
+                    self.state = ArmState.JOGGING if any_jog else ArmState.IDLE
+                    self._notify(AckResponse(command="JOG", message=f"Joint {command.joint_id} jogging"))
+                return True
+
+            elif isinstance(command, StopCommand):
+                self.target_angles = list(self.current_angles)
+                self.jog_velocities = [0.0] * self.joint_count
+                self.state = ArmState.STOPPED
+                self._notify(AckResponse(command="STOP", message="Controlled stop executed"))
+                return True
+
+            elif isinstance(command, HomeCommand):
+                self.target_angles = [0.0] * self.joint_count
+                self.speed_deg_s = 20.0
+                self.state = ArmState.HOMING
+                self._notify(AckResponse(command="HOME", message="Homing started"))
+                return True
+
+            elif isinstance(command, GripperCommand):
+                self.gripper_position = command.position
+                self._notify(AckResponse(command="GRIPPER", message=f"Gripper at {command.position}%"))
+                return True
+
+            elif isinstance(command, SetSpeedCommand):
+                self.speed_scale = command.scale
+                self._notify(AckResponse(command="SET_SPEED", message=f"Speed scale {command.scale}"))
+                return True
+
+            elif isinstance(command, GetPosCommand):
+                self._emit_position()
+                return True
+
+            elif isinstance(command, GetStatusCommand):
+                self._emit_status()
+                return True
+
+        return True
+
+    def _emit_position(self) -> None:
+        # Encoder readings track stepper positions with slight simulated sensor noise
+        encoder_noisy = [round(a, 2) for a in self.current_angles]
+        self._notify(
+            PositionResponse(
+                stepper_angles_deg=[round(a, 2) for a in self.current_angles],
+                encoder_angles_deg=encoder_noisy,
+            )
+        )
+
+    def _emit_status(self) -> None:
+        self._notify(
+            StatusResponse(
+                state=self.state,
+                fault_code=self.fault_code,
+                message=f"State: {self.state.value}",
+            )
+        )
+
+    def _sim_loop(self) -> None:
+        """Simulation physics loop running at ~50 Hz."""
+        dt = 0.02
+        telemetry_counter = 0
+
+        while self._running:
+            with self._lock:
+                effective_speed = max(1.0, self.speed_deg_s * self.speed_scale)
+                max_step = effective_speed * dt
+
+                if self.state in (ArmState.MOVING, ArmState.HOMING):
+                    all_reached = True
+                    for i in range(self.joint_count):
+                        diff = self.target_angles[i] - self.current_angles[i]
+                        if abs(diff) <= max_step:
+                            self.current_angles[i] = self.target_angles[i]
+                        else:
+                            all_reached = False
+                            self.current_angles[i] += max_step if diff > 0 else -max_step
+
+                    if all_reached:
+                        self.state = ArmState.IDLE
+
+                elif self.state == ArmState.JOGGING:
+                    for i in range(self.joint_count):
+                        self.current_angles[i] += self.jog_velocities[i] * self.speed_scale * dt
+
+                # Periodic telemetry output (at 10 Hz)
+                telemetry_counter += 1
+                if telemetry_counter >= 5:
+                    telemetry_counter = 0
+                    self._emit_position()
+                    self._emit_status()
+
+            time.sleep(dt)

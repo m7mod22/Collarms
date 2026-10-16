@@ -1,0 +1,420 @@
+"""Storage management layer for Dual Robotic Arm Control System.
+
+Architectural Rules:
+- This is the ONLY file allowed to know filesystem paths.
+- Uses platformdirs to resolve Linux standard XDG paths:
+    Settings: ~/.config/robotarm/arms.yaml
+    Points:   ~/.local/share/robotarm/points/*.json
+    Programs: ~/.local/share/robotarm/programs/*.json
+    Logs:     ~/.local/share/robotarm/logs/*.log
+- ZERO Qt / PySide6 imports. Pure backend logic.
+- "Points/programs/settings in, objects out."
+"""
+
+from __future__ import annotations
+
+import datetime
+import json
+import os
+import re
+import shutil
+import tempfile
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import yaml
+
+try:
+    import platformdirs
+
+    def _default_config_dir() -> Path:
+        return Path(platformdirs.user_config_dir("robotarm", appauthor=False))
+
+    def _default_data_dir() -> Path:
+        return Path(platformdirs.user_data_dir("robotarm", appauthor=False))
+
+except ImportError:
+    # Fallback to standard XDG base directory specification on Linux
+    def _default_config_dir() -> Path:
+        xdg_config = os.environ.get("XDG_CONFIG_HOME")
+        base = Path(xdg_config) if xdg_config else Path.home() / ".config"
+        return base / "robotarm"
+
+    def _default_data_dir() -> Path:
+        xdg_data = os.environ.get("XDG_DATA_HOME")
+        base = Path(xdg_data) if xdg_data else Path.home() / ".local" / "share"
+        return base / "robotarm"
+
+
+class StorageError(Exception):
+    """Base exception for storage and filesystem operations."""
+
+
+# ------------------------------------------------------------------------------
+# Data Records (Objects In / Objects Out)
+# ------------------------------------------------------------------------------
+
+@dataclass
+class PointRecord:
+    """Represents a taught point stored in joint space (with Cartesian reference)."""
+
+    name: str
+    arm: str  # "arm_a" or "arm_b"
+    joint_angles_deg: List[float]
+    cartesian_xyz_mm: List[float]  # [X, Y, Z] relative to cell origin
+    cartesian_rpy_deg: List[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
+    created_at: str = ""
+    notes: str = ""
+    paired_point_name: Optional[str] = None  # For handoff points between arms
+
+    def __post_init__(self) -> None:
+        if not self.created_at:
+            self.created_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> PointRecord:
+        return cls(
+            name=data["name"],
+            arm=data.get("arm", "arm_a"),
+            joint_angles_deg=list(data.get("joint_angles_deg", [])),
+            cartesian_xyz_mm=list(data.get("cartesian_xyz_mm", [0.0, 0.0, 0.0])),
+            cartesian_rpy_deg=list(data.get("cartesian_rpy_deg", [0.0, 0.0, 0.0])),
+            created_at=data.get("created_at", ""),
+            notes=data.get("notes", ""),
+            paired_point_name=data.get("paired_point_name"),
+        )
+
+
+@dataclass
+class ProgramRecord:
+    """Represents a two-lane motion program (Arm A and Arm B lanes)."""
+
+    name: str
+    description: str = ""
+    lanes: Dict[str, List[Dict[str, Any]]] = field(
+        default_factory=lambda: {"arm_a": [], "arm_b": []}
+    )
+    created_at: str = ""
+    updated_at: str = ""
+
+    def __post_init__(self) -> None:
+        now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        if not self.created_at:
+            self.created_at = now
+        if not self.updated_at:
+            self.updated_at = now
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> ProgramRecord:
+        return cls(
+            name=data["name"],
+            description=data.get("description", ""),
+            lanes=data.get("lanes", {"arm_a": [], "arm_b": []}),
+            created_at=data.get("created_at", ""),
+            updated_at=data.get("updated_at", ""),
+        )
+
+
+# ------------------------------------------------------------------------------
+# Storage Manager Implementation
+# ------------------------------------------------------------------------------
+
+def _sanitize_filename(name: str) -> str:
+    """Convert arbitrary names into safe filenames."""
+    cleaned = re.sub(r"[^\w\s-]", "", name).strip().lower()
+    cleaned = re.sub(r"[-\s]+", "_", cleaned)
+    return cleaned or "unnamed"
+
+
+class StorageManager:
+    """Manages application persistent storage across standard Linux paths."""
+
+    def __init__(
+        self,
+        config_dir: Optional[Path] = None,
+        data_dir: Optional[Path] = None,
+        template_config_path: Optional[Path] = None,
+    ) -> None:
+        self._config_dir = Path(config_dir) if config_dir else _default_config_dir()
+        self._data_dir = Path(data_dir) if data_dir else _default_data_dir()
+
+        self._points_dir = self._data_dir / "points"
+        self._programs_dir = self._data_dir / "programs"
+        self._logs_dir = self._data_dir / "logs"
+        self._config_file = self._config_dir / "arms.yaml"
+
+        if template_config_path:
+            self._template_config = Path(template_config_path)
+        else:
+            # Default template bundled in project under app/config/arms.yaml.template
+            repo_template = (
+                Path(__file__).resolve().parent.parent / "config" / "arms.yaml.template"
+            )
+            self._template_config = repo_template
+
+        self.ensure_directories()
+        self.ensure_config_exists()
+
+    # --- Directory Management ---
+
+    @property
+    def config_dir(self) -> Path:
+        return self._config_dir
+
+    @property
+    def data_dir(self) -> Path:
+        return self._data_dir
+
+    @property
+    def points_dir(self) -> Path:
+        return self._points_dir
+
+    @property
+    def programs_dir(self) -> Path:
+        return self._programs_dir
+
+    @property
+    def logs_dir(self) -> Path:
+        return self._logs_dir
+
+    @property
+    def config_file(self) -> Path:
+        return self._config_file
+
+    def ensure_directories(self) -> None:
+        """Create standard directories if they do not exist."""
+        try:
+            self._config_dir.mkdir(parents=True, exist_ok=True)
+            self._points_dir.mkdir(parents=True, exist_ok=True)
+            self._programs_dir.mkdir(parents=True, exist_ok=True)
+            self._logs_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise StorageError(f"Failed to create storage directories: {exc}") from exc
+
+    def ensure_config_exists(self) -> Path:
+        """Seed ~/.config/robotarm/arms.yaml from arms.yaml.template on first run."""
+        if not self._config_file.exists():
+            if self._template_config.exists():
+                try:
+                    shutil.copyfile(self._template_config, self._config_file)
+                except OSError as exc:
+                    raise StorageError(
+                        f"Failed to copy template config to {self._config_file}: {exc}"
+                    ) from exc
+            else:
+                raise StorageError(
+                    f"Template config not found at {self._template_config}"
+                )
+        return self._config_file
+
+    # --- Atomic File Writes ---
+
+    @staticmethod
+    def _atomic_write_text(target_path: Path, content: str) -> None:
+        """Write content atomically to avoid corruption on crash."""
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        temp_dir = target_path.parent
+        with tempfile.NamedTemporaryFile(
+            mode="w", dir=temp_dir, delete=False, encoding="utf-8"
+        ) as tmp:
+            tmp.write(content)
+            tmp_path = Path(tmp.name)
+        tmp_path.replace(target_path)
+
+    # --- Configuration (arms.yaml) ---
+
+    def load_config(self) -> Dict[str, Any]:
+        """Load and parse the active arms.yaml configuration."""
+        self.ensure_config_exists()
+        try:
+            with open(self._config_file, "r", encoding="utf-8") as f:
+                data = yaml.safe_load(f)
+                return data if isinstance(data, dict) else {}
+        except Exception as exc:
+            raise StorageError(f"Failed to parse config {self._config_file}: {exc}") from exc
+
+    def save_config(self, config_dict: Dict[str, Any]) -> None:
+        """Save configuration dictionary atomically to arms.yaml."""
+        try:
+            yaml_str = yaml.dump(config_dict, sort_keys=False, indent=2)
+            self._atomic_write_text(self._config_file, yaml_str)
+        except Exception as exc:
+            raise StorageError(f"Failed to write config {self._config_file}: {exc}") from exc
+
+    # --- Taught Points (~/.local/share/robotarm/points/*.json) ---
+
+    def point_path(self, name: str) -> Path:
+        filename = f"{_sanitize_filename(name)}.json"
+        return self._points_dir / filename
+
+    def save_point(self, point: PointRecord) -> Path:
+        """Persist a taught point record to JSON."""
+        target = self.point_path(point.name)
+        try:
+            content = json.dumps(point.to_dict(), indent=2)
+            self._atomic_write_text(target, content)
+            return target
+        except Exception as exc:
+            raise StorageError(f"Failed to save point '{point.name}': {exc}") from exc
+
+    def load_point(self, name: str) -> PointRecord:
+        """Load a specific point record by name."""
+        target = self.point_path(name)
+        if not target.exists():
+            raise StorageError(f"Point '{name}' not found at {target}")
+        try:
+            with open(target, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                return PointRecord.from_dict(data)
+        except Exception as exc:
+            raise StorageError(f"Failed to read point file {target}: {exc}") from exc
+
+    def list_points(self, arm: Optional[str] = None) -> List[PointRecord]:
+        """List all saved points, optionally filtered by arm ('arm_a' or 'arm_b')."""
+        points: List[PointRecord] = []
+        for file in sorted(self._points_dir.glob("*.json")):
+            try:
+                with open(file, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                    record = PointRecord.from_dict(data)
+                    if arm is None or record.arm == arm:
+                        points.append(record)
+            except Exception:
+                # Skip corrupt point files rather than breaking the entire list
+                continue
+        return points
+
+    def delete_point(self, name: str) -> bool:
+        """Delete a saved point record."""
+        target = self.point_path(name)
+        if target.exists():
+            target.unlink()
+            return True
+        return False
+
+    # --- Programs (~/.local/share/robotarm/programs/*.json) ---
+
+    def program_path(self, name: str) -> Path:
+        filename = f"{_sanitize_filename(name)}.json"
+        return self._programs_dir / filename
+
+    def save_program(self, program: ProgramRecord) -> Path:
+        """Persist a motion program to JSON."""
+        program.updated_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        target = self.program_path(program.name)
+        try:
+            content = json.dumps(program.to_dict(), indent=2)
+            self._atomic_write_text(target, content)
+            return target
+        except Exception as exc:
+            raise StorageError(f"Failed to save program '{program.name}': {exc}") from exc
+
+    def load_program(self, name: str) -> ProgramRecord:
+        """Load a specific motion program by name."""
+        target = self.program_path(name)
+        if not target.exists():
+            raise StorageError(f"Program '{name}' not found at {target}")
+        try:
+            with open(target, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                return ProgramRecord.from_dict(data)
+        except Exception as exc:
+            raise StorageError(f"Failed to read program file {target}: {exc}") from exc
+
+    def list_programs(self) -> List[ProgramRecord]:
+        """List all saved motion programs."""
+        programs: List[ProgramRecord] = []
+        for file in sorted(self._programs_dir.glob("*.json")):
+            try:
+                with open(file, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                    programs.append(ProgramRecord.from_dict(data))
+            except Exception:
+                continue
+        return programs
+
+    def delete_program(self, name: str) -> bool:
+        """Delete a saved motion program."""
+        target = self.program_path(name)
+        if target.exists():
+            target.unlink()
+            return True
+        return False
+
+    # --- Logs (~/.local/share/robotarm/logs/*.log) ---
+
+    def create_log_file(self, prefix: str = "session") -> Path:
+        """Generate a new timestamped log file path."""
+        timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        filename = f"{prefix}_{timestamp}.log"
+        log_path = self._logs_dir / filename
+        log_path.touch()
+        return log_path
+
+
+# ------------------------------------------------------------------------------
+# Global Default Storage Accessors
+# ------------------------------------------------------------------------------
+
+_GLOBAL_STORAGE: Optional[StorageManager] = None
+
+
+def get_storage() -> StorageManager:
+    """Access the singleton StorageManager instance."""
+    global _GLOBAL_STORAGE
+    if _GLOBAL_STORAGE is None:
+        _GLOBAL_STORAGE = StorageManager()
+    return _GLOBAL_STORAGE
+
+
+def reset_storage_instance(instance: Optional[StorageManager] = None) -> None:
+    """Override or reset the global StorageManager instance (useful for unit tests)."""
+    global _GLOBAL_STORAGE
+    _GLOBAL_STORAGE = instance
+
+
+def load_config() -> Dict[str, Any]:
+    return get_storage().load_config()
+
+
+def save_config(config_dict: Dict[str, Any]) -> None:
+    get_storage().save_config(config_dict)
+
+
+def save_point(point: PointRecord) -> Path:
+    return get_storage().save_point(point)
+
+
+def load_point(name: str) -> PointRecord:
+    return get_storage().load_point(name)
+
+
+def list_points(arm: Optional[str] = None) -> List[PointRecord]:
+    return get_storage().list_points(arm=arm)
+
+
+def delete_point(name: str) -> bool:
+    return get_storage().delete_point(name)
+
+
+def save_program(program: ProgramRecord) -> Path:
+    return get_storage().save_program(program)
+
+
+def load_program(name: str) -> ProgramRecord:
+    return get_storage().load_program(name)
+
+
+def list_programs() -> List[ProgramRecord]:
+    return get_storage().list_programs()
+
+
+def delete_program(name: str) -> bool:
+    return get_storage().delete_program(name)

@@ -1,0 +1,213 @@
+/* ==============================================================================
+ * Dual Robotic Arm Controller - Industrial Dark Theme (style.qss)
+ * ============================================================================== */
+
+QWidget {
+    background-color: #1a1c23;
+    color: #e2e8f0;
+    font-family: "Segoe UI", "Inter", "Ubuntu", sans-serif;
+    font-size: 13px;
+}
+
+/* --- Main Window & Shell --- */
+QMainWindow {
+    background-color: #121318;
+}
+
+QStatusBar {
+    background-color: #121318;
+    color: #94a3b8;
+    border-top: 1px solid #2d3748;
+    font-size: 12px;
+}
+
+/* --- Header & Toolbars --- */
+QToolBar {
+    background-color: #1e212b;
+    border-bottom: 2px solid #2d3748;
+    spacing: 12px;
+    padding: 8px;
+}
+
+/* --- Persistent Emergency Stop Button --- */
+QPushButton#estopButton {
+    background-color: #e53e3e;
+    color: #ffffff;
+    font-size: 16px;
+    font-weight: 800;
+    letter-spacing: 1.5px;
+    border-radius: 8px;
+    border: 2px solid #9b2c2c;
+    padding: 10px 24px;
+    min-height: 40px;
+}
+
+QPushButton#estopButton:hover {
+    background-color: #c53030;
+    border-color: #fc8181;
+}
+
+QPushButton#estopButton:pressed {
+    background-color: #9b2c2c;
+}
+
+QPushButton#estopButton:checked, QPushButton#estopButton[active="true"] {
+    background-color: #742a2a;
+    border: 3px solid #ff4d4d;
+    color: #ffcccc;
+}
+
+/* --- Standard Push Buttons --- */
+QPushButton {
+    background-color: #2d3748;
+    color: #f7fafc;
+    border: 1px solid #4a5568;
+    border-radius: 6px;
+    padding: 6px 14px;
+    font-weight: 600;
+    min-height: 24px;
+}
+
+QPushButton:hover {
+    background-color: #3b4556;
+    border-color: #63b3ed;
+}
+
+QPushButton:pressed {
+    background-color: #1a202c;
+}
+
+QPushButton:disabled {
+    background-color: #1a202c;
+    color: #4a5568;
+    border-color: #2d3748;
+}
+
+/* --- Safety & Status Pills --- */
+QLabel#safetyBadgeSafe {
+    background-color: #22543d;
+    color: #68d391;
+    border: 1px solid #38a169;
+    border-radius: 12px;
+    padding: 4px 12px;
+    font-weight: 700;
+    font-size: 12px;
+}
+
+QLabel#safetyBadgeSlow {
+    background-color: #744210;
+    color: #f6ad55;
+    border: 1px solid #dd6b20;
+    border-radius: 12px;
+    padding: 4px 12px;
+    font-weight: 700;
+    font-size: 12px;
+}
+
+QLabel#safetyBadgeStop {
+    background-color: #742a2a;
+    color: #fc8181;
+    border: 1px solid #e53e3e;
+    border-radius: 12px;
+    padding: 4px 12px;
+    font-weight: 700;
+    font-size: 12px;
+}
+
+/* --- Mode Tabs / Navigation --- */
+QTabWidget::pane {
+    border: 1px solid #2d3748;
+    background-color: #1a1c23;
+    border-radius: 8px;
+    top: -1px;
+}
+
+QTabBar::tab {
+    background-color: #1e212b;
+    color: #a0aec0;
+    border: 1px solid #2d3748;
+    border-bottom: none;
+    border-top-left-radius: 6px;
+    border-top-right-radius: 6px;
+    padding: 10px 20px;
+    font-weight: 600;
+    font-size: 13px;
+    margin-right: 4px;
+}
+
+QTabBar::tab:hover {
+    background-color: #282c37;
+    color: #e2e8f0;
+}
+
+QTabBar::tab:selected {
+    background-color: #1a1c23;
+    color: #63b3ed;
+    border-top: 3px solid #3182ce;
+    border-bottom: 1px solid #1a1c23;
+}
+
+/* --- Cards and GroupBoxes --- */
+QGroupBox {
+    background-color: #1e212b;
+    border: 1px solid #2d3748;
+    border-radius: 8px;
+    margin-top: 24px;
+    padding: 16px;
+    font-weight: 700;
+    color: #cbd5e0;
+}
+
+QGroupBox::title {
+    subcontrol-origin: margin;
+    subcontrol-position: top left;
+    left: 12px;
+    padding: 0 6px;
+    background-color: #1e212b;
+    color: #63b3ed;
+}
+
+/* --- Terminal / Log Widget --- */
+QPlainTextEdit#terminalView {
+    background-color: #0d0e12;
+    color: #48bb78;
+    font-family: "DejaVu Sans Mono", "Consolas", "Courier New", monospace;
+    font-size: 12px;
+    border: 1px solid #2d3748;
+    border-radius: 6px;
+    padding: 8px;
+}
+
+/* --- Sliders --- */
+QSlider::groove:horizontal {
+    height: 8px;
+    background: #2d3748;
+    border-radius: 4px;
+}
+
+QSlider::sub-page:horizontal {
+    background: #3182ce;
+    border-radius: 4px;
+}
+
+QSlider::handle:horizontal {
+    background: #63b3ed;
+    border: 1px solid #2b6cb0;
+    width: 18px;
+    margin-top: -5px;
+    margin-bottom: -5px;
+    border-radius: 9px;
+}
+
+/* --- Inputs & Dropdowns --- */
+QComboBox, QSpinBox, QDoubleSpinBox, QLineEdit {
+    background-color: #2d3748;
+    color: #f7fafc;
+    border: 1px solid #4a5568;
+    border-radius: 6px;
+    padding: 6px 10px;
+}
+
+QComboBox:focus, QLineEdit:focus {
+    border-color: #3182ce;
+}

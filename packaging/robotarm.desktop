@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Dual Arm Controller
+GenericName=Robotic Arm Control System
+Comment=Precision motion control and collision avoidance for dual robotic arms
+Exec=/usr/local/bin/robotarm
+Icon=robotarm
+Terminal=false
+Categories=Development;Engineering;Robotics;
+StartupNotify=true
+StartupWMClass=DualArmController
+Keywords=robot;arm;stepper;control;kinematics;moveit;ros2;

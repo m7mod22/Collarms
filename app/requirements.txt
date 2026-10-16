@@ -1,0 +1,24 @@
+# Core GUI Framework
+PySide6>=6.5.0
+
+# Hardware & Serial Communications
+pyserial>=3.5
+
+# Linux Standard Path Management (XDG)
+platformdirs>=3.10.0
+
+# Configuration Management
+pyyaml>=6.0
+
+# Mathematical Modeling, Kinematics & Spatial Calculations
+numpy>=1.24.0
+scipy>=1.10.0
+
+# High-Performance Real-Time Plotting for Monitor Mode (50 Hz Telemetry)
+pyqtgraph>=0.13.0
+
+# Packaging & Build Utilities
+setuptools>=68.0.0
+
+# Testing & Headless Quality Assurance
+pytest>=7.4.0

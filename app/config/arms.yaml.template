@@ -1,0 +1,321 @@
+# ==============================================================================
+# DUAL ROBOTIC ARM SYSTEM CONFIGURATION TEMPLATE
+# ==============================================================================
+# This template is automatically copied to ~/.config/robotarm/arms.yaml on first
+# run if no configuration file exists.
+#
+# ARCHITECTURAL RULES:
+# - All units: Distances in millimeters (mm), angles in degrees (deg), speeds in deg/s.
+# - Reference frame: The "world" / cell origin (0, 0, 0) is situated at the
+#   midpoint on the table surface between the two arms. Both Arm A and Arm B
+#   define their mounting pose relative to this central origin.
+# - Kinematics & URDF: Joint names and angular limits MUST match the definitions
+#   in ros2_ws/src/arm_description/urdf/robot.urdf.
+# - Stepper Motors: Positions are commanded in joint degrees. Open-loop step
+#   counting is validated against AS5600 magnetic encoders using proportional
+#   correction with a deadband (no full PID loop).
+# ==============================================================================
+
+
+# ------------------------------------------------------------------------------
+# SYSTEM & SAFETY TIMINGS
+# ------------------------------------------------------------------------------
+system:
+  # Dead-man heartbeat interval (ms). The laptop control thread emits a PING at this rate.
+  heartbeat_interval_ms: 50
+
+  # Hardware timeout threshold (ms).
+  # If an Arduino Mega stops receiving PINGs for longer than this duration,
+  # the microcontroller autonomously decelerates its motors to a full stop.
+  heartbeat_timeout_ms: 150
+
+  # Main control thread update frequency (Hz).
+  control_loop_hz: 50
+
+
+# ------------------------------------------------------------------------------
+# SERIAL HARDWARE INTERFACE
+# ------------------------------------------------------------------------------
+serial:
+  # Set to true if a single Arduino Mega controls both arms; false if two Megas are used.
+  shared_mega: false
+
+  arm_a:
+    port: "/dev/ttyACM0"      # [UPDATE: adjust to match your local USB port, e.g. /dev/ttyUSB0]
+    baudrate: 115200          # Matches Arduino Serial.begin()
+    timeout_s: 0.1            # Non-blocking read timeout for SerialArmLink
+
+  arm_b:
+    port: "/dev/ttyACM1"      # [UPDATE: adjust to match second Mega's USB port]
+    baudrate: 115200
+    timeout_s: 0.1
+
+
+# ------------------------------------------------------------------------------
+# INTER-ARM COLLISION SAFETY MARGINS
+# ------------------------------------------------------------------------------
+# The collision monitor node queries MoveIt2 /check_state_validity and publishes
+# the minimum inter-arm distance. gate.py enforces these thresholds on all motion:
+safety:
+  # Distance > distance_safe_mm: Normal operation (SAFE state).
+  distance_safe_mm: 100.0
+
+  # distance_stop_mm < Distance <= distance_slow_mm: Motion speed scaled down (SLOW state).
+  distance_slow_mm: 80.0
+
+  # Distance <= distance_stop_mm: Immediate controlled deceleration and hold (STOP state).
+  distance_stop_mm: 30.0
+
+  # Speed scaling multiplier applied to outgoing commands while in SLOW state (0.0 < scale < 1.0).
+  slow_speed_scale: 0.3
+
+
+# ==============================================================================
+# ARM SPECIFICATIONS
+# ==============================================================================
+arms:
+
+  # ----------------------------------------------------------------------------
+  # ARM A (Left Arm relative to central cell origin)
+  # ----------------------------------------------------------------------------
+  arm_a:
+    name: "Arm A"
+    joint_count: 6
+
+    # Base mounting transform relative to central cell reference frame (0, 0, 0)
+    # [UPDATE FROM WORKCELL CAD / TABLE MEASUREMENTS]
+    base_transform:
+      x_mm: -250.0            # Offset along X axis from table center
+      y_mm: 0.0               # Offset along Y axis from table center
+      z_mm: 0.0               # Table mounting surface height
+      roll_deg: 0.0           # Rotation about X
+      pitch_deg: 0.0          # Rotation about Y
+      yaw_deg: 0.0            # Rotation about Z (facing positive X)
+
+    joints:
+      # --- Joint 1: Base Rotation / Waist ---
+      - id: 1
+        name: "arm_a_joint_1" # [MUST MATCH: joint name in robot.urdf]
+        min_deg: -170.0       # [MUST MATCH: limit lower in robot.urdf]
+        max_deg: 170.0        # [MUST MATCH: limit upper in robot.urdf]
+        default_speed_deg_s: 30.0
+        max_speed_deg_s: 90.0
+        # Formula: (motor_steps_per_rev * microsteps) * gear_ratio / 360.0
+        # Example: (200 * 16) * 10 / 360 = 88.8889
+        steps_per_deg: 88.8889  # [UPDATE FROM MOTOR & GEARBOX SPECS]
+        encoder:
+          type: "as5600"        # Sensor type: "as5600" (I2C magnetic) or "potentiometer"
+          zero_offset_deg: 0.0  # [UPDATE DURING CALIBRATION: measured angle at physical home]
+          direction: 1          # 1 = same direction as stepper, -1 = inverted
+        correction:
+          deadband_deg: 0.5     # Angle error tolerance below which no step adjustment is applied
+          kp: 0.8               # Proportional correction factor for lost-step compensation
+
+      # --- Joint 2: Shoulder Pitch ---
+      - id: 2
+        name: "arm_a_joint_2" # [MUST MATCH: robot.urdf]
+        min_deg: -90.0        # [MUST MATCH: robot.urdf]
+        max_deg: 120.0        # [MUST MATCH: robot.urdf]
+        default_speed_deg_s: 25.0
+        max_speed_deg_s: 75.0
+        steps_per_deg: 88.8889  # [UPDATE FROM MOTOR & GEARBOX SPECS]
+        encoder:
+          type: "as5600"
+          zero_offset_deg: 0.0  # [UPDATE DURING CALIBRATION]
+          direction: 1
+        correction:
+          deadband_deg: 0.5
+          kp: 0.8
+
+      # --- Joint 3: Elbow Pitch ---
+      - id: 3
+        name: "arm_a_joint_3" # [MUST MATCH: robot.urdf]
+        min_deg: -150.0       # [MUST MATCH: robot.urdf]
+        max_deg: 150.0        # [MUST MATCH: robot.urdf]
+        default_speed_deg_s: 30.0
+        max_speed_deg_s: 90.0
+        steps_per_deg: 88.8889  # [UPDATE FROM MOTOR & GEARBOX SPECS]
+        encoder:
+          type: "as5600"
+          zero_offset_deg: 0.0  # [UPDATE DURING CALIBRATION]
+          direction: 1
+        correction:
+          deadband_deg: 0.5
+          kp: 0.8
+
+      # --- Joint 4: Forearm Roll / Wrist Yaw ---
+      - id: 4
+        name: "arm_a_joint_4" # [MUST MATCH: robot.urdf]
+        min_deg: -170.0       # [MUST MATCH: robot.urdf]
+        max_deg: 170.0        # [MUST MATCH: robot.urdf]
+        default_speed_deg_s: 40.0
+        max_speed_deg_s: 120.0
+        steps_per_deg: 44.4444  # [UPDATE FROM MOTOR & GEARBOX SPECS]
+        encoder:
+          type: "as5600"
+          zero_offset_deg: 0.0  # [UPDATE DURING CALIBRATION]
+          direction: 1
+        correction:
+          deadband_deg: 0.5
+          kp: 0.8
+
+      # --- Joint 5: Wrist Pitch ---
+      - id: 5
+        name: "arm_a_joint_5" # [MUST MATCH: robot.urdf]
+        min_deg: -110.0       # [MUST MATCH: robot.urdf]
+        max_deg: 110.0        # [MUST MATCH: robot.urdf]
+        default_speed_deg_s: 40.0
+        max_speed_deg_s: 120.0
+        steps_per_deg: 44.4444  # [UPDATE FROM MOTOR & GEARBOX SPECS]
+        encoder:
+          type: "as5600"
+          zero_offset_deg: 0.0  # [UPDATE DURING CALIBRATION]
+          direction: 1
+        correction:
+          deadband_deg: 0.5
+          kp: 0.8
+
+      # --- Joint 6: Wrist Roll / Flange ---
+      - id: 6
+        name: "arm_a_joint_6" # [MUST MATCH: robot.urdf]
+        min_deg: -360.0       # [MUST MATCH: robot.urdf]
+        max_deg: 360.0        # [MUST MATCH: robot.urdf]
+        default_speed_deg_s: 50.0
+        max_speed_deg_s: 150.0
+        steps_per_deg: 22.2222  # [UPDATE FROM MOTOR & GEARBOX SPECS]
+        encoder:
+          type: "as5600"
+          zero_offset_deg: 0.0  # [UPDATE DURING CALIBRATION]
+          direction: 1
+        correction:
+          deadband_deg: 0.5
+          kp: 0.8
+
+    # End-Effector / Gripper Configuration
+    gripper:
+      enabled: true
+      type: "servo"            # "servo" (PWM angle) or "stepper"
+      open_position: 100       # Target position value for fully open state
+      closed_position: 0       # Target position value for fully closed state
+
+
+  # ----------------------------------------------------------------------------
+  # ARM B (Right Arm relative to central cell origin)
+  # ----------------------------------------------------------------------------
+  arm_b:
+    name: "Arm B"
+    joint_count: 6
+
+    # Base mounting transform relative to central cell reference frame (0, 0, 0)
+    # [UPDATE FROM WORKCELL CAD / TABLE MEASUREMENTS]
+    base_transform:
+      x_mm: 250.0             # Offset along X axis from table center
+      y_mm: 0.0               # Offset along Y axis from table center
+      z_mm: 0.0               # Table mounting surface height
+      roll_deg: 0.0           # Rotation about X
+      pitch_deg: 0.0          # Rotation about Y
+      yaw_deg: 180.0          # Rotation about Z (facing Arm A)
+
+    joints:
+      # --- Joint 1: Base Rotation / Waist ---
+      - id: 1
+        name: "arm_b_joint_1" # [MUST MATCH: robot.urdf]
+        min_deg: -170.0       # [MUST MATCH: robot.urdf]
+        max_deg: 170.0        # [MUST MATCH: robot.urdf]
+        default_speed_deg_s: 30.0
+        max_speed_deg_s: 90.0
+        steps_per_deg: 88.8889  # [UPDATE FROM MOTOR & GEARBOX SPECS]
+        encoder:
+          type: "as5600"
+          zero_offset_deg: 0.0  # [UPDATE DURING CALIBRATION]
+          direction: 1
+        correction:
+          deadband_deg: 0.5
+          kp: 0.8
+
+      # --- Joint 2: Shoulder Pitch ---
+      - id: 2
+        name: "arm_b_joint_2" # [MUST MATCH: robot.urdf]
+        min_deg: -90.0        # [MUST MATCH: robot.urdf]
+        max_deg: 120.0        # [MUST MATCH: robot.urdf]
+        default_speed_deg_s: 25.0
+        max_speed_deg_s: 75.0
+        steps_per_deg: 88.8889  # [UPDATE FROM MOTOR & GEARBOX SPECS]
+        encoder:
+          type: "as5600"
+          zero_offset_deg: 0.0  # [UPDATE DURING CALIBRATION]
+          direction: 1
+        correction:
+          deadband_deg: 0.5
+          kp: 0.8
+
+      # --- Joint 3: Elbow Pitch ---
+      - id: 3
+        name: "arm_b_joint_3" # [MUST MATCH: robot.urdf]
+        min_deg: -150.0       # [MUST MATCH: robot.urdf]
+        max_deg: 150.0        # [MUST MATCH: robot.urdf]
+        default_speed_deg_s: 30.0
+        max_speed_deg_s: 90.0
+        steps_per_deg: 88.8889  # [UPDATE FROM MOTOR & GEARBOX SPECS]
+        encoder:
+          type: "as5600"
+          zero_offset_deg: 0.0  # [UPDATE DURING CALIBRATION]
+          direction: 1
+        correction:
+          deadband_deg: 0.5
+          kp: 0.8
+
+      # --- Joint 4: Forearm Roll / Wrist Yaw ---
+      - id: 4
+        name: "arm_b_joint_4" # [MUST MATCH: robot.urdf]
+        min_deg: -170.0       # [MUST MATCH: robot.urdf]
+        max_deg: 170.0        # [MUST MATCH: robot.urdf]
+        default_speed_deg_s: 40.0
+        max_speed_deg_s: 120.0
+        steps_per_deg: 44.4444  # [UPDATE FROM MOTOR & GEARBOX SPECS]
+        encoder:
+          type: "as5600"
+          zero_offset_deg: 0.0  # [UPDATE DURING CALIBRATION]
+          direction: 1
+        correction:
+          deadband_deg: 0.5
+          kp: 0.8
+
+      # --- Joint 5: Wrist Pitch ---
+      - id: 5
+        name: "arm_b_joint_5" # [MUST MATCH: robot.urdf]
+        min_deg: -110.0       # [MUST MATCH: robot.urdf]
+        max_deg: 110.0        # [MUST MATCH: robot.urdf]
+        default_speed_deg_s: 40.0
+        max_speed_deg_s: 120.0
+        steps_per_deg: 44.4444  # [UPDATE FROM MOTOR & GEARBOX SPECS]
+        encoder:
+          type: "as5600"
+          zero_offset_deg: 0.0  # [UPDATE DURING CALIBRATION]
+          direction: 1
+        correction:
+          deadband_deg: 0.5
+          kp: 0.8
+
+      # --- Joint 6: Wrist Roll / Flange ---
+      - id: 6
+        name: "arm_b_joint_6" # [MUST MATCH: robot.urdf]
+        min_deg: -360.0       # [MUST MATCH: robot.urdf]
+        max_deg: 360.0        # [MUST MATCH: robot.urdf]
+        default_speed_deg_s: 50.0
+        max_speed_deg_s: 150.0
+        steps_per_deg: 22.2222  # [UPDATE FROM MOTOR & GEARBOX SPECS]
+        encoder:
+          type: "as5600"
+          zero_offset_deg: 0.0  # [UPDATE DURING CALIBRATION]
+          direction: 1
+        correction:
+          deadband_deg: 0.5
+          kp: 0.8
+
+    # End-Effector / Gripper Configuration
+    gripper:
+      enabled: true
+      type: "servo"
+      open_position: 100
+      closed_position: 0
