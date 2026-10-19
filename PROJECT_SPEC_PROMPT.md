@@ -172,10 +172,10 @@ As of October 2026, the foundational layer of **Collarms** is fully operational 
 6. **Hardware Links**: `app/core/arm_link.py` provides `SerialArmLink` for physical USB serial links and `FakeArmLink` (50 Hz multi-joint simulation for headless development).
 7. **UI Shell & Desktop Integration**: `app/ui/main_window.py` and `app/ui/resources/style.qss` running with live interactive jog controls, E-Stop latch, and serial terminal console. `packaging/setup_all.sh` provides one-command automated installation on Ubuntu 22.04/24.04.
 8. **Two-Lane Program Engine & Synchronization**: Implemented `app/core/program.py` with `TwoLaneProgram`, `ProgramCommand`, `CommandActionType` (MOVE_JOINT, MOVE_CARTESIAN, MOVE_CIRCULAR, GRIPPER, WAIT_FOR_ARM, DELAY, SYNC_MARKER), `ProgramValidator` with cross-lane cycle detection (deadlock prevention), and thread-safe concurrent `ProgramRunner`.
-9. **Automated Verification**: 16 unit tests passing across storage, protocol, gate, and program execution engine (`run_tests.sh`).
-10. **Active Development Roadmap**:
-    - **Step 2 (In Progress)**: Kinematics Engine (`app/core/kinematics.py`) - Forward Kinematics (FK), Inverse Kinematics (IK), Cartesian jogging, and linear/circular trajectory interpolation.
-    - **Step 3**: Telemetry, Health Diagnostics & Multi-tier SQLite Monitoring Database (`app/core/telemetry.py`).
+9. **Kinematics Engine**: Implemented `app/core/kinematics.py` with `CartesianPose`, `JointPose`, `ArmKinematics` (Forward Kinematics in local and cell frame, Damped Least Squares numerical IK with geometric Jacobian and multi-seed convergence), incremental Cartesian jogging (+X, -X, +Y, -Y, +Z, -Z, +Rx, -Rx, +Ry, -Ry, +Rz, -Rz), and continuous trajectory interpolation (linear straight-line with SLERP orientation, 3-point circular circumcircle arc).
+10. **Automated Verification**: 25 unit tests passing across storage, protocol, gate, program engine, and kinematics (`run_tests.sh`).
+11. **Active Development Roadmap**:
+    - **Step 3 (In Progress)**: Telemetry, Health Diagnostics & Multi-tier SQLite Monitoring Database (`app/core/telemetry.py`).
     - **Step 4**: Quad-Terminal Stream Routing & Sequential Collision-Checked Homing in `gate.py`.
     - **Step 5**: ROS2 URDF Description (`ros2_ws/src/arm_description/urdf/robot.urdf`) & Collision Monitor Node.
 

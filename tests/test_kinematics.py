@@ -1,0 +1,206 @@
+"""Unit tests for 6-DOF kinematics engine (FK, IK, Cartesian jog, trajectory interpolation)."""
+
+import math
+import pytest
+import numpy as np
+
+from app.core.kinematics import (
+    CartesianPose,
+    JointPose,
+    ArmKinematics,
+    ArmKinematicParams,
+    cartesian_jog,
+    interpolate_linear,
+    interpolate_circular,
+)
+
+
+@pytest.fixture
+def arm_a_kinematics() -> ArmKinematics:
+    """Fixture for Arm A with base transform (-250, 0, 0, yaw=0)."""
+    params = ArmKinematicParams(
+        arm_name="arm_a",
+        base_x=-250.0,
+        base_y=0.0,
+        base_z=0.0,
+        base_roll=0.0,
+        base_pitch=0.0,
+        base_yaw=0.0,
+        d1=150.0,  # Base to shoulder
+        a2=250.0,  # Upper arm length
+        a3=200.0,  # Forearm length
+        d4=100.0,  # Wrist 1
+        d5=0.0,
+        d6=80.0,   # Tool flange
+    )
+    return ArmKinematics(params)
+
+
+@pytest.fixture
+def arm_b_kinematics() -> ArmKinematics:
+    """Fixture for Arm B with base transform (+250, 0, 0, yaw=180)."""
+    params = ArmKinematicParams(
+        arm_name="arm_b",
+        base_x=250.0,
+        base_y=0.0,
+        base_z=0.0,
+        base_roll=0.0,
+        base_pitch=0.0,
+        base_yaw=180.0,
+        d1=150.0,
+        a2=250.0,
+        a3=200.0,
+        d4=100.0,
+        d5=0.0,
+        d6=80.0,
+    )
+    return ArmKinematics(params)
+
+
+class TestCartesianPose:
+    def test_pose_matrix_roundtrip(self):
+        pose = CartesianPose(x=150.0, y=-50.0, z=300.0, roll=10.0, pitch=-20.0, yaw=45.0)
+        mat = pose.to_transform_matrix()
+        assert mat.shape == (4, 4)
+        recovered = CartesianPose.from_transform_matrix(mat)
+        assert pytest.approx(recovered.x, abs=1e-2) == pose.x
+        assert pytest.approx(recovered.y, abs=1e-2) == pose.y
+        assert pytest.approx(recovered.z, abs=1e-2) == pose.z
+        assert pytest.approx(recovered.roll, abs=1e-1) == pose.roll
+        assert pytest.approx(recovered.pitch, abs=1e-1) == pose.pitch
+        assert pytest.approx(recovered.yaw, abs=1e-1) == pose.yaw
+
+    def test_pose_distance(self):
+        p1 = CartesianPose(0, 0, 0, 0, 0, 0)
+        p2 = CartesianPose(3, 4, 0, 0, 0, 0)
+        assert pytest.approx(p1.distance_to(p2)) == 5.0
+
+
+class TestForwardKinematics:
+    def test_fk_zero_pose_local(self, arm_a_kinematics):
+        # At zero angles:
+        # Arm extends along standard configured zero posture
+        joints = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        pose_local = arm_a_kinematics.forward_kinematics(joints, frame="local")
+        
+        assert isinstance(pose_local, CartesianPose)
+        # Z height should equal d1 + a2 + a3 + d4 + d6 along upright or standard chain
+        expected_z = 150.0 + 250.0 + 200.0 + 100.0 + 80.0
+        assert pytest.approx(pose_local.z, abs=1.0) == expected_z
+        assert pytest.approx(pose_local.x, abs=1.0) == 0.0
+        assert pytest.approx(pose_local.y, abs=1.0) == 0.0
+
+    def test_fk_cell_frame_transform(self, arm_a_kinematics, arm_b_kinematics):
+        joints = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        # Arm A cell pose has base_x = -250
+        pose_a_cell = arm_a_kinematics.forward_kinematics(joints, frame="cell")
+        assert pytest.approx(pose_a_cell.x, abs=1.0) == -250.0
+
+        # Arm B cell pose has base_x = +250
+        pose_b_cell = arm_b_kinematics.forward_kinematics(joints, frame="cell")
+        assert pytest.approx(pose_b_cell.x, abs=1.0) == 250.0
+
+
+class TestInverseKinematics:
+    def test_ik_consistency_with_fk(self, arm_a_kinematics):
+        # Pick arbitrary valid joint angles within normal workspace
+        test_joints = [20.0, -30.0, 45.0, 15.0, -25.0, 10.0]
+        target_pose = arm_a_kinematics.forward_kinematics(test_joints, frame="local")
+
+        # Solve IK seeded near zero or with test_joints
+        success, solved_joints, err = arm_a_kinematics.inverse_kinematics(
+            target_pose,
+            seed_joints=[0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            frame="local"
+        )
+        assert success is True
+        assert err < 0.5  # Position error under 0.5 mm
+
+        # Verify forward kinematics of solved joints reaches target pose
+        achieved_pose = arm_a_kinematics.forward_kinematics(solved_joints, frame="local")
+        assert pytest.approx(achieved_pose.x, abs=1.0) == target_pose.x
+        assert pytest.approx(achieved_pose.y, abs=1.0) == target_pose.y
+        assert pytest.approx(achieved_pose.z, abs=1.0) == target_pose.z
+
+    def test_ik_unreachable_target(self, arm_a_kinematics):
+        # Target beyond max arm reach (e.g. 5000 mm away)
+        out_of_reach = CartesianPose(x=5000.0, y=0.0, z=0.0, roll=0, pitch=0, yaw=0)
+        success, solved_joints, err = arm_a_kinematics.inverse_kinematics(out_of_reach, frame="local")
+        assert success is False
+
+
+class TestCartesianJogging:
+    def test_jog_z_positive(self, arm_a_kinematics):
+        current_joints = [10.0, -20.0, 30.0, 0.0, -10.0, 0.0]
+        start_pose = arm_a_kinematics.forward_kinematics(current_joints, frame="local")
+
+        success, new_joints, err = cartesian_jog(
+            arm_a_kinematics,
+            current_joints=current_joints,
+            axis="+Z",
+            step_size_mm=15.0,
+            frame="local"
+        )
+        assert success is True
+        end_pose = arm_a_kinematics.forward_kinematics(new_joints, frame="local")
+        assert pytest.approx(end_pose.z, abs=0.5) == start_pose.z + 15.0
+        assert pytest.approx(end_pose.x, abs=0.5) == start_pose.x
+        assert pytest.approx(end_pose.y, abs=0.5) == start_pose.y
+
+
+class TestTrajectoryInterpolation:
+    def test_linear_interpolation(self, arm_a_kinematics):
+        q_start = [0.0, -20.0, 30.0, 0.0, 10.0, 0.0]
+        start_pose = arm_a_kinematics.forward_kinematics(q_start, frame="local")
+        target_pose = CartesianPose(
+            x=start_pose.x + 40.0,
+            y=start_pose.y + 20.0,
+            z=start_pose.z - 30.0,
+            roll=start_pose.roll,
+            pitch=start_pose.pitch,
+            yaw=start_pose.yaw,
+        )
+
+        waypoints = interpolate_linear(
+            arm_a_kinematics,
+            start_joints=q_start,
+            target_pose=target_pose,
+            linear_speed_mm_s=50.0,
+            dt_s=0.05,
+            frame="local"
+        )
+        assert len(waypoints) > 2
+
+        # Check start and end of trajectory
+        first_wp = waypoints[0]
+        last_wp = waypoints[-1]
+        p_first = arm_a_kinematics.forward_kinematics(first_wp.joint_angles, frame="local")
+        p_last = arm_a_kinematics.forward_kinematics(last_wp.joint_angles, frame="local")
+
+        assert pytest.approx(p_first.x, abs=1.0) == start_pose.x
+        assert pytest.approx(p_last.x, abs=1.5) == target_pose.x
+        assert pytest.approx(p_last.y, abs=1.5) == target_pose.y
+        assert pytest.approx(p_last.z, abs=1.5) == target_pose.z
+
+    def test_circular_interpolation(self, arm_a_kinematics):
+        q_start = [0.0, -30.0, 45.0, 0.0, 15.0, 0.0]
+        p1 = arm_a_kinematics.forward_kinematics(q_start, frame="local")
+        # 3 points forming a circular arc in the XY plane
+        p2 = CartesianPose(p1.x + 20.0, p1.y + 20.0, p1.z, p1.roll, p1.pitch, p1.yaw)
+        p3 = CartesianPose(p1.x + 40.0, p1.y, p1.z, p1.roll, p1.pitch, p1.yaw)
+
+        waypoints = interpolate_circular(
+            arm_a_kinematics,
+            start_joints=q_start,
+            via_pose=p2,
+            end_pose=p3,
+            speed_mm_s=40.0,
+            dt_s=0.05,
+            frame="local"
+        )
+        assert len(waypoints) >= 3
+        # End waypoint should reach p3
+        last_p = arm_a_kinematics.forward_kinematics(waypoints[-1].joint_angles, frame="local")
+        assert pytest.approx(last_p.x, abs=2.0) == p3.x
+        assert pytest.approx(last_p.y, abs=2.0) == p3.y
+        assert pytest.approx(last_p.z, abs=2.0) == p3.z
