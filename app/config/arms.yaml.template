@@ -195,8 +195,10 @@ arms:
     gripper:
       enabled: true
       type: "servo"            # "servo" (PWM angle) or "stepper"
-      open_position: 100       # Target position value for fully open state
-      closed_position: 0       # Target position value for fully closed state
+      finger_type: "double"    # "double" (closing from both sides in mm) or "single" (one side in mm)
+      max_stroke_mm: 50.0      # Maximum opening distance in mm
+      open_position_mm: 50.0   # Target position value for fully open state (mm)
+      closed_position_mm: 0.0  # Target position value for fully closed state (mm)
 
 
   # ----------------------------------------------------------------------------
@@ -317,5 +319,7 @@ arms:
     gripper:
       enabled: true
       type: "servo"
-      open_position: 100
-      closed_position: 0
+      finger_type: "double"    # "double" (closing from both sides in mm) or "single" (one side in mm)
+      max_stroke_mm: 50.0      # Maximum opening distance in mm
+      open_position_mm: 50.0   # Target position value for fully open state (mm)
+      closed_position_mm: 0.0  # Target position value for fully closed state (mm)

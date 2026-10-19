@@ -41,9 +41,10 @@ class CommandActionType(str, Enum):
 
 class MotionPathType(str, Enum):
     """Interpolation path types for point-to-point motion."""
-    POINT_TO_POINT = "POINT_TO_POINT"  # Joint-space interpolation (MoveJ)
-    LINEAR = "LINEAR"                  # Cartesian straight line (MoveL)
-    CIRCULAR = "CIRCULAR"              # Cartesian arc with virtual midpoint (MoveC)
+    POINT_TO_POINT = "POINT_TO_POINT"          # Joint-space interpolation (MoveJ)
+    LINEAR = "LINEAR"                          # Cartesian straight line (MoveL)
+    CIRCULAR_MIDPOINT = "CIRCULAR_MIDPOINT"    # Midpoint of a 3-point circular arc
+    CIRCULAR = "CIRCULAR"                      # Circular arc destination (MoveC)
 
 
 class SpeedMode(str, Enum):
@@ -98,7 +99,8 @@ class ProgramCommand:
     target_condition: WaitCondition = WaitCondition.ON_FINISH
 
     # Gripper-specific parameters
-    gripper_angle: int = 0                  # 0 = closed, 100 = open
+    gripper_angle: int = 0                  # 0 = closed, 100 = open (legacy %)
+    gripper_distance_mm: float = 0.0        # Closing distance in mm per side (or total)
 
     @property
     def circular_sagitta_mm(self) -> float:
