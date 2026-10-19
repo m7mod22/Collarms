@@ -7,25 +7,33 @@ Architectural Rules:
     SLOW: Automatically scales velocity down by slow_speed_scale.
     STOP: Blocks motion, rejects commands, and commands immediate deceleration hold.
 - Persistent Emergency Stop (E-Stop) lock.
+- Quad-Terminal stream routing for Protocol, Encoder, Temp/Power, and System/Safety channels.
+- Interactive terminal command parsing (JOG, MOVE, HOME, GRIPPER, STOP, ESTOP, RESET).
+- Collision-checked sequential homing orchestrator.
 - ZERO Qt / PySide6 imports. Pure backend logic.
 """
 
 from __future__ import annotations
 
+import collections
 import logging
 import threading
+import time
 from enum import Enum
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Deque, Dict, List, Optional, Tuple, Union
 
 from app.core.arm_link import BaseArmLink
 from app.core.protocol import (
     ClearFaultCommand,
     CommandType,
+    GripperCommand,
+    HomeCommand,
     JogCommand,
     MoveJointsCommand,
     PingCommand,
     SetSpeedCommand,
     StopCommand,
+    encode_command,
 )
 
 logger = logging.getLogger(__name__)
@@ -38,7 +46,152 @@ class SafetyState(str, Enum):
     STOP = "STOP"
 
 
+class StreamChannel(str, Enum):
+    """Terminal output channels for the Quad-Terminal display."""
+    PROTOCOL = "PROTOCOL"          # Terminal 1: Raw Serial TX/RX & ASCII frames
+    ENCODER = "ENCODER"            # Terminal 2: AS5600 encoder streams and joint angles
+    TEMPERATURE_POWER = "TEMP_PWR" # Terminal 3: Motor currents, temperatures, and power
+    SYSTEM_SAFETY = "SYSTEM_SAFETY"# Terminal 4: Gate changes, E-Stop alerts, collisions
+
+
+from dataclasses import dataclass, field
+
+
+@dataclass
+class TerminalMessage:
+    channel: StreamChannel
+    tag: str
+    text: str
+    arm_name: Optional[str]
+    timestamp: float
+
+
 GateListener = Callable[[SafetyState, bool, float], None]
+StreamSubscriber = Callable[[str, str], None]  # (tag: str, text: str)
+
+
+class TerminalStreamRouter:
+    """Thread-safe Quad-Terminal stream multiplexer with backlog ring buffers."""
+
+    def __init__(self, max_history: int = 500) -> None:
+        self.max_history = max_history
+        self._lock = threading.RLock()
+        self._buffers: Dict[StreamChannel, Deque[TerminalMessage]] = {
+            ch: collections.deque(maxlen=max_history) for ch in StreamChannel
+        }
+        # Channel subscribers: channel -> list of callbacks. None channel means subscribe to all.
+        self._subscribers: Dict[Optional[StreamChannel], List[StreamSubscriber]] = {
+            ch: [] for ch in StreamChannel
+        }
+        self._subscribers[None] = []
+
+    def subscribe(self, channel: Optional[StreamChannel], callback: StreamSubscriber) -> None:
+        """Subscribes callback to a specific channel or all channels (channel=None)."""
+        with self._lock:
+            if callback not in self._subscribers[channel]:
+                self._subscribers[channel].append(callback)
+
+    def unsubscribe(self, channel: Optional[StreamChannel], callback: StreamSubscriber) -> None:
+        with self._lock:
+            if callback in self._subscribers[channel]:
+                self._subscribers[channel].remove(callback)
+
+    def route(
+        self,
+        channel: StreamChannel,
+        tag: str,
+        text: str,
+        arm_name: Optional[str] = None,
+    ) -> None:
+        """Pushes a message to a stream channel and dispatches to subscribers."""
+        msg = TerminalMessage(
+            channel=channel,
+            tag=tag,
+            text=text,
+            arm_name=arm_name,
+            timestamp=time.time(),
+        )
+        with self._lock:
+            self._buffers[channel].append(msg)
+            # Callbacks for specific channel
+            callbacks = list(self._subscribers[channel]) + list(self._subscribers[None])
+
+        for cb in callbacks:
+            try:
+                cb(tag, text)
+            except Exception as exc:
+                logger.error(f"Error in stream subscriber: {exc}")
+
+    def get_history(self, channel: StreamChannel) -> List[TerminalMessage]:
+        """Returns buffered messages for a channel in chronological order."""
+        with self._lock:
+            return list(self._buffers[channel])
+
+
+def parse_terminal_command(command_str: str) -> Optional[Tuple[Optional[str], CommandType]]:
+    """Parses raw text command from terminal into (target_arm, CommandType).
+
+    If command applies globally (e.g. STOP), target_arm may be None.
+    Supported command syntax:
+      - JOG <arm> <joint_id> <velocity_deg_s>
+      - MOVE <arm> <j1> <j2> <j3> <j4> <j5> <j6> [speed_deg_s]
+      - HOME <arm> [joint_id=0]
+      - GRIPPER <arm> <position_0_to_100>
+      - STOP [arm]
+      - CLEAR_FAULT <arm>
+      - PING <arm>
+    """
+    tokens = command_str.strip().split()
+    if not tokens:
+        return None
+
+    cmd_verb = tokens[0].upper()
+
+    if cmd_verb == "JOG":
+        if len(tokens) < 4:
+            raise ValueError("Usage: JOG <arm> <joint_id> <velocity_deg_s>")
+        arm = tokens[1].lower()
+        joint_id = int(tokens[2])
+        vel = float(tokens[3])
+        return arm, JogCommand(joint_id=joint_id, velocity_deg_s=vel)
+
+    if cmd_verb == "MOVE":
+        if len(tokens) < 8:
+            raise ValueError("Usage: MOVE <arm> <j1> <j2> <j3> <j4> <j5> <j6> [speed]")
+        arm = tokens[1].lower()
+        angles = [float(t) for t in tokens[2:8]]
+        speed = float(tokens[8]) if len(tokens) > 8 else 30.0
+        return arm, MoveJointsCommand(joint_angles_deg=angles, speed_deg_s=speed)
+
+    if cmd_verb == "HOME":
+        if len(tokens) < 2:
+            raise ValueError("Usage: HOME <arm> [joint_id]")
+        arm = tokens[1].lower()
+        joint_id = int(tokens[2]) if len(tokens) > 2 else 0
+        return arm, HomeCommand(joint_id=joint_id)
+
+    if cmd_verb == "GRIPPER":
+        if len(tokens) < 3:
+            raise ValueError("Usage: GRIPPER <arm> <position_0_100>")
+        arm = tokens[1].lower()
+        pos = int(tokens[2])
+        return arm, GripperCommand(position=pos)
+
+    if cmd_verb == "STOP":
+        arm = tokens[1].lower() if len(tokens) > 1 else None
+        return arm, StopCommand()
+
+    if cmd_verb in ("CLEAR_FAULT", "CLEARFAULT"):
+        if len(tokens) < 2:
+            raise ValueError("Usage: CLEAR_FAULT <arm>")
+        arm = tokens[1].lower()
+        return arm, ClearFaultCommand()
+
+    if cmd_verb == "PING":
+        arm = tokens[1].lower() if len(tokens) > 1 else None
+        return arm, PingCommand()
+
+    raise ValueError(f"Unrecognized command verb: {cmd_verb}")
 
 
 class CommandGate:
@@ -56,8 +209,9 @@ class CommandGate:
         self._estop_active: bool = False
         self._min_distance_mm: float = 999.0
 
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._listeners: List[GateListener] = []
+        self.router = TerminalStreamRouter()
 
     def add_listener(self, listener: GateListener) -> None:
         """Register callback for gate state changes: (safety_state, estop_active, min_distance_mm)."""
@@ -97,6 +251,13 @@ class CommandGate:
             self._safety_state = state
             self._min_distance_mm = min_distance_mm
 
+            if old_state != state:
+                self.router.route(
+                    StreamChannel.SYSTEM_SAFETY,
+                    "[SAFETY]",
+                    f"Safety state: {state.value} (Min dist: {min_distance_mm:.1f}mm)",
+                )
+
             # If transitioning to STOP, command immediate deceleration hold on all arms
             if state == SafetyState.STOP and old_state != SafetyState.STOP:
                 logger.warning(
@@ -111,6 +272,11 @@ class CommandGate:
         with self._lock:
             self._estop_active = True
             logger.critical(f"[CommandGate] EMERGENCY STOP ACTIVATED: {reason}")
+            self.router.route(
+                StreamChannel.SYSTEM_SAFETY,
+                "[ESTOP]",
+                f"EMERGENCY STOP TRIGGERED: {reason}",
+            )
             self._broadcast_stop()
 
         self._notify()
@@ -120,6 +286,11 @@ class CommandGate:
         with self._lock:
             self._estop_active = False
             logger.info("[CommandGate] Emergency Stop cleared by operator.")
+            self.router.route(
+                StreamChannel.SYSTEM_SAFETY,
+                "[GATE]",
+                "Emergency Stop CLEARED by operator. Gate unlocked.",
+            )
             # Clear fault on both arms
             for arm_name, link in self._links.items():
                 if link.is_connected:
@@ -132,6 +303,12 @@ class CommandGate:
         for arm_name, link in self._links.items():
             if link.is_connected:
                 link.send(StopCommand())
+                self.router.route(
+                    StreamChannel.PROTOCOL,
+                    "[STOP]",
+                    f"STOP dispatched to {arm_name}",
+                    arm_name=arm_name,
+                )
 
     # --------------------------------------------------------------------------
     # Command Dispatch Chokepoint
@@ -153,6 +330,13 @@ class CommandGate:
             # Heartbeat PINGs and explicit STOP commands are always allowed through
             if isinstance(command, (PingCommand, StopCommand)):
                 link.send(command)
+                wire_text = encode_command(command).strip()
+                self.router.route(
+                    StreamChannel.PROTOCOL,
+                    "[TX]",
+                    f"[{arm_name}] {wire_text}",
+                    arm_name=arm_name,
+                )
                 return True, "Executed"
 
             # 1. E-Stop Check
@@ -189,4 +373,88 @@ class CommandGate:
 
             # 4. Dispatch to Link
             success = link.send(final_command)
+            wire_text = encode_command(final_command).strip()
+            self.router.route(
+                StreamChannel.PROTOCOL,
+                "[TX]",
+                f"[{arm_name}] {wire_text}",
+                arm_name=arm_name,
+            )
             return success, "Dispatched" if success else "Failed to send to link"
+
+    # --------------------------------------------------------------------------
+    # Interactive Terminal Execution & Sequential Homing
+    # --------------------------------------------------------------------------
+
+    def execute_terminal_string(self, command_str: str) -> Tuple[bool, str]:
+        """Parses and executes an interactive string typed into the terminal."""
+        clean_str = command_str.strip()
+        if not clean_str:
+            return False, "Empty command"
+
+        upper_cmd = clean_str.upper()
+        if upper_cmd in ("ESTOP", "E-STOP", "EMERGENCY_STOP"):
+            self.trigger_estop("Operator Terminal ESTOP")
+            return True, "Emergency Stop Triggered"
+
+        if upper_cmd in ("RESET", "CLEAR_ESTOP", "CLEARESTOP"):
+            self.clear_estop()
+            return True, "Emergency Stop Cleared"
+
+        try:
+            parsed = parse_terminal_command(clean_str)
+        except Exception as exc:
+            return False, f"Syntax error: {exc}"
+
+        if parsed is None:
+            return False, "Unrecognized command"
+
+        target_arm, command = parsed
+        if target_arm is None:
+            # Broadcast to all arms (e.g. STOP)
+            self._broadcast_stop()
+            return True, "Executed on all arms"
+
+        return self.submit_command(target_arm, command)
+
+    def home_arm(self, arm_name: str, joint_id: int = 0) -> Tuple[bool, str]:
+        """Dispatches homing command to a single arm with safety verification."""
+        with self._lock:
+            if self._estop_active:
+                return False, "Cannot home: Emergency Stop is active."
+            if self._safety_state == SafetyState.STOP:
+                return False, f"Cannot home: Inter-arm collision STOP ({self._min_distance_mm:.1f} mm)."
+
+            cmd = HomeCommand(joint_id=joint_id)
+            return self.submit_command(arm_name, cmd)
+
+    def home_all(self, first_arm: str = "arm_a", second_arm: str = "arm_b") -> Tuple[bool, str]:
+        """Sequentially homes arms to prevent simultaneous motion collisions."""
+        with self._lock:
+            if self._estop_active:
+                return False, "Cannot home: Emergency Stop is active."
+            if self._safety_state == SafetyState.STOP:
+                return False, f"Cannot home: Inter-arm collision STOP ({self._min_distance_mm:.1f} mm)."
+
+        self.router.route(
+            StreamChannel.SYSTEM_SAFETY,
+            "[HOMING]",
+            f"Initiating sequential homing: {first_arm} first, followed by {second_arm}.",
+        )
+
+        # 1. Home first arm
+        ok1, msg1 = self.home_arm(first_arm, joint_id=0)
+        if not ok1:
+            return False, f"Failed homing {first_arm}: {msg1}"
+
+        # 2. Home second arm
+        ok2, msg2 = self.home_arm(second_arm, joint_id=0)
+        if not ok2:
+            return False, f"Failed homing {second_arm}: {msg2}"
+
+        self.router.route(
+            StreamChannel.SYSTEM_SAFETY,
+            "[HOMING]",
+            f"Sequential homing dispatched to both arms successfully.",
+        )
+        return True, "Sequential homing dispatched successfully"
