@@ -12,6 +12,7 @@ from app.core.kinematics import (
     cartesian_jog,
     interpolate_linear,
     interpolate_circular,
+    compute_circular_via_point,
 )
 
 
@@ -204,3 +205,16 @@ class TestTrajectoryInterpolation:
         assert pytest.approx(last_p.x, abs=2.0) == p3.x
         assert pytest.approx(last_p.y, abs=2.0) == p3.y
         assert pytest.approx(last_p.z, abs=2.0) == p3.z
+
+    def test_compute_circular_via_point_offset(self):
+        p1 = CartesianPose(x=100.0, y=0.0, z=200.0)
+        p2 = CartesianPose(x=200.0, y=0.0, z=200.0)
+
+        # Sagitta = 25 mm perpendicularly from center (midpoint is at (150, 0, 200))
+        via = compute_circular_via_point(p1, p2, sagitta_mm=25.0)
+
+        # Midpoint X=150, Z=200. Perpendicular along Y axis in XY plane
+        assert pytest.approx(via.x, abs=1e-2) == 150.0
+        assert pytest.approx(via.z, abs=1e-2) == 200.0
+        assert pytest.approx(abs(via.y), abs=1e-2) == 25.0
+

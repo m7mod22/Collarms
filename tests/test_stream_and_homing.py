@@ -119,3 +119,29 @@ class TestSequentialHoming:
         gate, link_a, link_b = gate_setup
         ok, msg = gate.home_all()
         assert ok is True
+
+    def test_collaboration_symmetric_movement(self, gate_setup):
+        gate, link_a, link_b = gate_setup
+        # Enable symmetric collaboration: Arm A follows Arm B
+        gate.enable_collaboration_mode(follower_arm="arm_a", mode="symmetric", leader_arm="arm_b")
+        assert gate.is_collaboration_enabled("arm_a", "symmetric") is True
+
+        # Send move to Arm B
+        cmd_b = MoveJointsCommand(joint_angles_deg=[20.0, 30.0, 40.0, 10.0, 5.0, 15.0], speed_deg_s=30.0)
+        ok, msg = gate.submit_command("arm_b", cmd_b)
+        assert ok is True
+
+        # Verify Arm A received mirrored joints [-20, 30, 40, -10, 5, -15]
+        assert link_a.target_angles[0] == pytest.approx(-20.0, abs=0.1)
+        assert link_a.target_angles[1] == pytest.approx(30.0, abs=0.1)
+        assert link_a.target_angles[2] == pytest.approx(40.0, abs=0.1)
+        assert link_a.target_angles[3] == pytest.approx(-10.0, abs=0.1)
+        assert link_a.target_angles[4] == pytest.approx(5.0, abs=0.1)
+        assert link_a.target_angles[5] == pytest.approx(-15.0, abs=0.1)
+
+        # Move Arm A directly: Arm B should NOT follow (one-way leader-follower)
+        link_b_pos_before = list(link_b.current_angles)
+        cmd_a = MoveJointsCommand(joint_angles_deg=[0.0, 0.0, 0.0, 0.0, 0.0, 0.0], speed_deg_s=30.0)
+        gate.submit_command("arm_a", cmd_a)
+        assert list(link_b.current_angles) == link_b_pos_before
+

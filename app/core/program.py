@@ -100,6 +100,15 @@ class ProgramCommand:
     # Gripper-specific parameters
     gripper_angle: int = 0                  # 0 = closed, 100 = open
 
+    @property
+    def circular_sagitta_mm(self) -> float:
+        """Distance of virtual point perpendicularly from center of previous and this point."""
+        return self.arc_center_offset_mm
+
+    @circular_sagitta_mm.setter
+    def circular_sagitta_mm(self, val: float) -> None:
+        self.arc_center_offset_mm = float(val)
+
     def to_dict(self) -> Dict[str, Any]:
         return {
             "id": self.id,
@@ -214,6 +223,18 @@ class TwoLaneProgram:
             self.updated_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
             return True
         return False
+
+    def clear_arm(self, arm_name: str) -> None:
+        """Clears all commands in an arm's lane."""
+        lane = self.get_lane(arm_name)
+        lane.clear()
+        self.updated_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+    def clear_all(self) -> None:
+        """Clears all commands in both arm lanes."""
+        self.arm_a_commands.clear()
+        self.arm_b_commands.clear()
+        self.updated_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
 
     def to_dict(self) -> Dict[str, Any]:
         return {

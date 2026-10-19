@@ -146,8 +146,8 @@ class TelemetryDatabase:
         if db_path is None:
             share_dir = StorageManager.get_share_dir()
             mon_dir = share_dir / "monitoring"
-            mon_dir.mkdir(parents=True, exist_ok=True)
-            self.db_path = str(mon_dir / "telemetry.db")
+            # Per UI spec, monitoring history database is named history.db
+            self.db_path = str(mon_dir / "history.db")
         else:
             self.db_path = db_path
             Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)

@@ -635,3 +635,53 @@ def interpolate_circular(
         )
 
     return waypoints
+
+
+def compute_circular_via_point(
+    start_pose: CartesianPose,
+    end_pose: CartesianPose,
+    sagitta_mm: float,
+    plane_normal: Optional[np.ndarray] = None,
+) -> CartesianPose:
+    """Computes virtual intermediate point located at perpendicular distance (sagitta) from midpoint of start and end.
+
+    If sagitta_mm == 0, returns midpoint.
+    Default plane_normal is [0, 0, 1] (table horizontal plane).
+    """
+    p1 = np.array([start_pose.x, start_pose.y, start_pose.z])
+    p2 = np.array([end_pose.x, end_pose.y, end_pose.z])
+    midpoint = (p1 + p2) / 2.0
+
+    chord = p2 - p1
+    chord_len = float(np.linalg.norm(chord))
+    if chord_len < 1e-4 or abs(sagitta_mm) < 1e-4:
+        return CartesianPose(
+            x=float(midpoint[0]),
+            y=float(midpoint[1]),
+            z=float(midpoint[2]),
+            roll=(start_pose.roll + end_pose.roll) / 2.0,
+            pitch=(start_pose.pitch + end_pose.pitch) / 2.0,
+            yaw=(start_pose.yaw + end_pose.yaw) / 2.0,
+        )
+
+    if plane_normal is None:
+        plane_normal = np.array([0.0, 0.0, 1.0])
+
+    perp = np.cross(plane_normal, chord)
+    perp_norm = float(np.linalg.norm(perp))
+    if perp_norm < 1e-4:
+        perp = np.cross(np.array([1.0, 0.0, 0.0]), chord)
+        perp_norm = float(np.linalg.norm(perp))
+
+    perp_unit = perp / perp_norm
+    via_pt = midpoint + sagitta_mm * perp_unit
+
+    return CartesianPose(
+        x=float(via_pt[0]),
+        y=float(via_pt[1]),
+        z=float(via_pt[2]),
+        roll=(start_pose.roll + end_pose.roll) / 2.0,
+        pitch=(start_pose.pitch + end_pose.pitch) / 2.0,
+        yaw=(start_pose.yaw + end_pose.yaw) / 2.0,
+    )
+

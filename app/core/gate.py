@@ -212,6 +212,8 @@ class CommandGate:
         self._lock = threading.RLock()
         self._listeners: List[GateListener] = []
         self.router = TerminalStreamRouter()
+        # Collaboration Modes (e.g. "symmetric": follower_arm -> {mode: leader_arm})
+        self._collaboration_modes: Dict[str, Dict[str, str]] = {arm: {} for arm in arm_links}
 
     def add_listener(self, listener: GateListener) -> None:
         """Register callback for gate state changes: (safety_state, estop_active, min_distance_mm)."""
@@ -314,7 +316,12 @@ class CommandGate:
     # Command Dispatch Chokepoint
     # --------------------------------------------------------------------------
 
-    def submit_command(self, arm_name: str, command: CommandType) -> Tuple[bool, str]:
+    def submit_command(
+        self,
+        arm_name: str,
+        command: CommandType,
+        _is_mirror: bool = False,
+    ) -> Tuple[bool, str]:
         """The single gateway for submitting motion to hardware.
 
         Returns (accepted: bool, reason: str).
@@ -380,7 +387,56 @@ class CommandGate:
                 f"[{arm_name}] {wire_text}",
                 arm_name=arm_name,
             )
+
+            # 5. Symmetric / Collaboration Propagation
+            if success and not _is_mirror:
+                self._dispatch_collaborations(arm_name, final_command)
+
             return success, "Dispatched" if success else "Failed to send to link"
+
+    def enable_collaboration_mode(self, follower_arm: str, mode: str, leader_arm: str) -> None:
+        """Enables a multi-arm collaboration mode (e.g. mode='symmetric', leader='arm_b')."""
+        with self._lock:
+            if follower_arm not in self._collaboration_modes:
+                self._collaboration_modes[follower_arm] = {}
+            self._collaboration_modes[follower_arm][mode] = leader_arm
+            self.router.route(
+                StreamChannel.SYSTEM_SAFETY,
+                "[COLLAB]",
+                f"Enabled collaboration mode '{mode}': {follower_arm} follows {leader_arm}",
+            )
+
+    def disable_collaboration_mode(self, follower_arm: str, mode: str) -> None:
+        """Disables an active collaboration mode on a follower arm."""
+        with self._lock:
+            if follower_arm in self._collaboration_modes and mode in self._collaboration_modes[follower_arm]:
+                del self._collaboration_modes[follower_arm][mode]
+                self.router.route(
+                    StreamChannel.SYSTEM_SAFETY,
+                    "[COLLAB]",
+                    f"Disabled collaboration mode '{mode}' on {follower_arm}",
+                )
+
+    def is_collaboration_enabled(self, follower_arm: str, mode: str) -> bool:
+        with self._lock:
+            return follower_arm in self._collaboration_modes and mode in self._collaboration_modes[follower_arm]
+
+    def _dispatch_collaborations(self, leader_arm: str, command: CommandType) -> None:
+        """Propagates mirrored/coordinated movements to follower arms."""
+        for follower_arm, modes in list(self._collaboration_modes.items()):
+            if follower_arm == leader_arm:
+                continue
+            if modes.get("symmetric") == leader_arm:
+                if isinstance(command, MoveJointsCommand):
+                    q = command.joint_angles_deg
+                    if len(q) == 6:
+                        mirrored_q = [-q[0], q[1], q[2], -q[3], q[4], -q[5]]
+                        mirrored_cmd = MoveJointsCommand(joint_angles_deg=mirrored_q, speed_deg_s=command.speed_deg_s)
+                        self.submit_command(follower_arm, mirrored_cmd, _is_mirror=True)
+                elif isinstance(command, JogCommand):
+                    mirrored_vel = -command.velocity_deg_s if command.joint_id in (1, 4, 6) else command.velocity_deg_s
+                    mirrored_cmd = JogCommand(joint_id=command.joint_id, velocity_deg_s=mirrored_vel)
+                    self.submit_command(follower_arm, mirrored_cmd, _is_mirror=True)
 
     # --------------------------------------------------------------------------
     # Interactive Terminal Execution & Sequential Homing
