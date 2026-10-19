@@ -173,9 +173,9 @@ As of October 2026, the foundational layer of **Collarms** is fully operational 
 7. **UI Shell & Desktop Integration**: `app/ui/main_window.py` and `app/ui/resources/style.qss` running with live interactive jog controls, E-Stop latch, and serial terminal console. `packaging/setup_all.sh` provides one-command automated installation on Ubuntu 22.04/24.04.
 8. **Two-Lane Program Engine & Synchronization**: Implemented `app/core/program.py` with `TwoLaneProgram`, `ProgramCommand`, `CommandActionType` (MOVE_JOINT, MOVE_CARTESIAN, MOVE_CIRCULAR, GRIPPER, WAIT_FOR_ARM, DELAY, SYNC_MARKER), `ProgramValidator` with cross-lane cycle detection (deadlock prevention), and thread-safe concurrent `ProgramRunner`.
 9. **Kinematics Engine**: Implemented `app/core/kinematics.py` with `CartesianPose`, `JointPose`, `ArmKinematics` (Forward Kinematics in local and cell frame, Damped Least Squares numerical IK with geometric Jacobian and multi-seed convergence), incremental Cartesian jogging (+X, -X, +Y, -Y, +Z, -Z, +Rx, -Rx, +Ry, -Ry, +Rz, -Rz), and continuous trajectory interpolation (linear straight-line with SLERP orientation, 3-point circular circumcircle arc).
-10. **Automated Verification**: 25 unit tests passing across storage, protocol, gate, program engine, and kinematics (`run_tests.sh`).
-11. **Active Development Roadmap**:
-    - **Step 3 (In Progress)**: Telemetry, Health Diagnostics & Multi-tier SQLite Monitoring Database (`app/core/telemetry.py`).
-    - **Step 4**: Quad-Terminal Stream Routing & Sequential Collision-Checked Homing in `gate.py`.
+10. **Telemetry, Diagnostics & Monitoring Database**: Implemented `app/core/telemetry.py` with 12-motor metrics (target/actual deg, position error, current, voltage, power, temperature, estimated torque, lost steps), 4-level component health evaluation (`PERFECT`, `GOOD`, `POOR`, `FAULTY`) and system-wide status roll-up, thread-safe in-memory caching for live 50Hz GUI updates, and a multi-tier SQLite database with 3-cycle overlay tracking (`get_cycle_overlay`) and automated hourly aggregation retention.
+11. **Automated Verification**: 33 unit tests passing across storage, protocol, gate, program engine, kinematics, and telemetry (`run_tests.sh`).
+12. **Active Development Roadmap**:
+    - **Step 4 (In Progress)**: Quad-Terminal Stream Routing & Sequential Collision-Checked Homing in `gate.py`.
     - **Step 5**: ROS2 URDF Description (`ros2_ws/src/arm_description/urdf/robot.urdf`) & Collision Monitor Node.
 
