@@ -10,9 +10,11 @@ Architectural Rules:
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from typing import Dict, Optional
 
 from PySide6.QtCore import QObject, Qt, Signal, Slot
+from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (
     QComboBox,
     QGridLayout,
@@ -74,6 +76,13 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("Collarms")
         self.resize(1280, 800)
         self.setMinimumSize(1150, 720)
+
+        # Set Window Icon
+        logo_path = Path(__file__).parent / "resources" / "Collarms_logo.jpeg"
+        if not logo_path.exists():
+            logo_path = Path(__file__).parent / "resources" / "icon.png"
+        if logo_path.exists():
+            self.setWindowIcon(QIcon(str(logo_path)))
 
         self.arm_a_pos_labels: list = []
         self.arm_b_pos_labels: list = []
@@ -157,8 +166,18 @@ class MainWindow(QMainWindow):
         self.addToolBar(toolbar)
 
         # 1. Program Name & Logo
+        logo_path = Path(__file__).parent / "resources" / "Collarms_logo.jpeg"
+        if not logo_path.exists():
+            logo_path = Path(__file__).parent / "resources" / "icon.png"
+        if logo_path.exists():
+            logo_lbl = QLabel()
+            pix = QPixmap(str(logo_path)).scaled(26, 26, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            logo_lbl.setPixmap(pix)
+            logo_lbl.setStyleSheet("margin-left: 4px; margin-right: 2px;")
+            toolbar.addWidget(logo_lbl)
+
         title_label = QLabel("COLLARMS")
-        title_label.setStyleSheet("font-size: 15px; font-weight: 900; color: #63b3ed; letter-spacing: 1.5px; margin-right: 8px; margin-left: 4px;")
+        title_label.setStyleSheet("font-size: 15px; font-weight: 900; color: #63b3ed; letter-spacing: 1.5px; margin-right: 8px; margin-left: 2px;")
         toolbar.addWidget(title_label)
 
         # 2. Emergency Stop Button

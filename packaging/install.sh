@@ -11,8 +11,10 @@
 set -euo pipefail
 
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-LAUNCHER_PATH="$PROJECT_ROOT/packaging/launch_app.sh"
-ICON_PATH="$PROJECT_ROOT/app/ui/resources/icon.png"
+ICON_PATH="$PROJECT_ROOT/app/ui/resources/Collarms_logo.jpeg"
+if [ ! -f "$ICON_PATH" ]; then
+    ICON_PATH="$PROJECT_ROOT/app/ui/resources/icon.png"
+fi
 
 APPLICATIONS_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 ICONS_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/icons"

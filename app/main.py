@@ -130,7 +130,9 @@ def main() -> int:
     app.setOrganizationName("Collarms")
 
     # Set icon
-    icon_path = PROJECT_ROOT / "app" / "ui" / "resources" / "icon.png"
+    icon_path = PROJECT_ROOT / "app" / "ui" / "resources" / "Collarms_logo.jpeg"
+    if not icon_path.exists():
+        icon_path = PROJECT_ROOT / "app" / "ui" / "resources" / "icon.png"
     if icon_path.exists():
         app.setWindowIcon(QIcon(str(icon_path)))
 
