@@ -1,0 +1,249 @@
+"""Mode 6: Show & Hide Settings Mode.
+
+Implements Sections 3 & 4 of UI Specification:
+- Screen layout customization.
+- ROS2 3D digital twin visibility toggle (50/50 split vs full-width mode view).
+- Lower terminal panel preference (4 Terminals, 2 Terminals, or Hide All).
+- Automated layout adaptation controls for Teach Mode.
+- External RViz2 process launch management.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Optional
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QButtonGroup,
+    QFrame,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QRadioButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+logger = logging.getLogger(__name__)
+
+
+class ShowHideMode(QWidget):
+    """Show & Hide customization mode."""
+
+    def __init__(self, main_window: any, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.main_window = main_window
+
+        self._build_ui()
+        self._wire_signals()
+
+    def _build_ui(self) -> None:
+        outer_layout = QVBoxLayout(self)
+        outer_layout.setContentsMargins(0, 0, 0, 0)
+
+        from PySide6.QtWidgets import QScrollArea
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setStyleSheet("QScrollArea { border: none; background: transparent; }")
+
+        container = QWidget()
+        main_layout = QVBoxLayout(container)
+        main_layout.setContentsMargins(12, 12, 12, 12)
+        main_layout.setSpacing(14)
+
+        # Title and Header
+        title_box = QVBoxLayout()
+        lbl_title = QLabel("Display Layout & Component Visibility Preferences")
+        lbl_title.setStyleSheet("font-size: 16px; font-weight: 800; color: #63b3ed;")
+        lbl_subtitle = QLabel(
+            "Customize the workspace arrangement, ROS2 3D digital twin split screen, and serial terminal lower panel."
+        )
+        lbl_subtitle.setStyleSheet("color: #a0aec0; font-size: 12px;")
+        title_box.addWidget(lbl_title)
+        title_box.addWidget(lbl_subtitle)
+        main_layout.addLayout(title_box)
+
+        # Group 1: ROS2 3D Digital Twin Visibility
+        grp_ros = QGroupBox("Middle Screen: ROS2 3D Digital Twin View")
+        layout_ros = QVBoxLayout(grp_ros)
+        layout_ros.setSpacing(8)
+
+        self.radio_ros_show = QRadioButton("Show ROS2 3D Digital Twin (Split Screen 50/50)")
+        self.radio_ros_hide = QRadioButton("Hide ROS2 3D Digital Twin (Full Width Mode Area)")
+        self.radio_ros_show.setChecked(True)
+
+        self.grp_ros_btn = QButtonGroup(self)
+        self.grp_ros_btn.addButton(self.radio_ros_show)
+        self.grp_ros_btn.addButton(self.radio_ros_hide)
+
+        layout_ros.addWidget(self.radio_ros_show)
+        layout_ros.addWidget(self.radio_ros_hide)
+
+        # RViz2 Launcher action row
+        row_rviz = QHBoxLayout()
+        row_rviz.addWidget(QLabel("External 3D Visualizer:"))
+        self.btn_rviz_toggle = QPushButton("Launch External RViz2 Window")
+        self.btn_rviz_toggle.setStyleSheet("background-color: #2b6cb0; padding: 4px 12px; font-weight: 700;")
+        self.btn_rviz_toggle.clicked.connect(self._toggle_rviz)
+        row_rviz.addWidget(self.btn_rviz_toggle)
+        row_rviz.addStretch()
+        layout_ros.addLayout(row_rviz)
+
+        main_layout.addWidget(grp_ros)
+
+        # Group 2: Lower Panel Quad-Terminal Preferences
+        grp_term = QGroupBox("Lower Panel: Serial Terminal Stream Views")
+        layout_term = QVBoxLayout(grp_term)
+        layout_term.setSpacing(8)
+
+        self.radio_term_4 = QRadioButton("4 Terminals (2 CLI Senders + 2 Telemetry Receivers) — Standard Default")
+        self.radio_term_2 = QRadioButton("2 Terminals (Arm A & Arm B Telemetry Receivers Only)")
+        self.radio_term_0 = QRadioButton("Hide All Terminals (Maximum Vertical Workspace)")
+        self.radio_term_4.setChecked(True)
+
+        self.grp_term_btn = QButtonGroup(self)
+        self.grp_term_btn.addButton(self.radio_term_4)
+        self.grp_term_btn.addButton(self.radio_term_2)
+        self.grp_term_btn.addButton(self.radio_term_0)
+
+        layout_term.addWidget(self.radio_term_4)
+        layout_term.addWidget(self.radio_term_2)
+        layout_term.addWidget(self.radio_term_0)
+
+        # Automatic Teach Mode Note Banner (Section 3.1 & 4 of spec)
+        banner_frame = QFrame()
+        banner_frame.setStyleSheet(
+            "background-color: #1a202c; border-left: 4px solid #4299e1; "
+            "border-radius: 4px; padding: 8px 12px;"
+        )
+        banner_layout = QVBoxLayout(banner_frame)
+        banner_layout.setContentsMargins(0, 0, 0, 0)
+        lbl_note_title = QLabel("ℹ️ Automatic Behavior in Teach Mode:")
+        lbl_note_title.setStyleSheet("font-weight: 700; color: #63b3ed; font-size: 11px;")
+        lbl_note_body = QLabel(
+            "In Teach Mode, the lower terminals are automatically hidden regardless of the preference selected "
+            "above to provide maximum screen height for command sequencing, point retaking, and deadlock verification. "
+            "When switching back to any other mode tab (Monitor, Manual Jog, Run Program, Analytics), your selected "
+            "terminal layout is instantly restored."
+        )
+        lbl_note_body.setWordWrap(True)
+        lbl_note_body.setStyleSheet("color: #cbd5e0; font-size: 11px;")
+        banner_layout.addWidget(lbl_note_title)
+        banner_layout.addWidget(lbl_note_body)
+        layout_term.addWidget(banner_frame)
+
+        main_layout.addWidget(grp_term)
+
+        # Group 3: Teach Mode Dynamic Layout Adaptation
+        grp_teach_layout = QGroupBox("Teach Mode Dynamic Adaptation")
+        layout_teach = QVBoxLayout(grp_teach_layout)
+        layout_teach.setSpacing(6)
+
+        self.radio_teach_auto = QRadioButton(
+            "Automatic (Stacked layout when ROS2 view is shown; Side-by-Side layout when ROS2 view is hidden)"
+        )
+        self.radio_teach_side = QRadioButton("Force Side-by-Side (Commands on Left, Embedded Jog on Right)")
+        self.radio_teach_stack = QRadioButton("Force Vertical Stack (Commands on Top, Embedded Jog on Bottom)")
+        self.radio_teach_auto.setChecked(True)
+
+        self.grp_teach_btn = QButtonGroup(self)
+        self.grp_teach_btn.addButton(self.radio_teach_auto)
+        self.grp_teach_btn.addButton(self.radio_teach_side)
+        self.grp_teach_btn.addButton(self.radio_teach_stack)
+
+        layout_teach.addWidget(self.radio_teach_auto)
+        layout_teach.addWidget(self.radio_teach_side)
+        layout_teach.addWidget(self.radio_teach_stack)
+
+        main_layout.addWidget(grp_teach_layout)
+
+        # Action Buttons Row: Reset to Default
+        action_row = QHBoxLayout()
+        self.btn_reset_defaults = QPushButton("Reset Layout to Defaults")
+        self.btn_reset_defaults.setStyleSheet("padding: 6px 16px; font-weight: 700;")
+        self.btn_reset_defaults.clicked.connect(self._reset_defaults)
+        action_row.addWidget(self.btn_reset_defaults)
+        action_row.addStretch()
+        main_layout.addStretch()
+
+        scroll.setWidget(container)
+        outer_layout.addWidget(scroll)
+
+    def _wire_signals(self) -> None:
+        self.radio_ros_show.toggled.connect(self._on_ros_toggled)
+        self.radio_term_4.toggled.connect(self._on_term_toggled)
+        self.radio_term_2.toggled.connect(self._on_term_toggled)
+        self.radio_term_0.toggled.connect(self._on_term_toggled)
+        self.radio_teach_auto.toggled.connect(self._on_teach_orientation_changed)
+        self.radio_teach_side.toggled.connect(self._on_teach_orientation_changed)
+        self.radio_teach_stack.toggled.connect(self._on_teach_orientation_changed)
+
+    def _on_ros_toggled(self, checked: bool) -> None:
+        show_ros = self.radio_ros_show.isChecked()
+        if hasattr(self.main_window, "set_ros2_visible"):
+            self.main_window.set_ros2_visible(show_ros)
+        self._apply_teach_adaptation()
+
+    def _on_term_toggled(self, checked: bool) -> None:
+        if not checked:
+            return
+        if self.radio_term_4.isChecked():
+            pref = "four"
+        elif self.radio_term_2.isChecked():
+            pref = "two"
+        else:
+            pref = "none"
+
+        if hasattr(self.main_window, "set_terminal_mode"):
+            self.main_window.set_terminal_mode(pref)
+
+    def _on_teach_orientation_changed(self, checked: bool) -> None:
+        if checked:
+            self._apply_teach_adaptation()
+
+    def _apply_teach_adaptation(self) -> None:
+        if not hasattr(self.main_window, "teach_mode"):
+            return
+        teach_mode = self.main_window.teach_mode
+        if self.radio_teach_side.isChecked():
+            teach_mode.content_splitter.setOrientation(Qt.Horizontal)
+        elif self.radio_teach_stack.isChecked():
+            teach_mode.content_splitter.setOrientation(Qt.Vertical)
+        else:
+            # Automatic: if ROS2 is shown, vertical; if hidden, horizontal
+            show_ros = self.radio_ros_show.isChecked()
+            teach_mode.content_splitter.setOrientation(Qt.Vertical if show_ros else Qt.Horizontal)
+
+    def _toggle_rviz(self) -> None:
+        if hasattr(self.main_window, "twin_view"):
+            self.main_window.twin_view._toggle_rviz()
+            self._sync_rviz_button()
+
+    def _sync_rviz_button(self, is_active: Optional[bool] = None) -> None:
+        if not hasattr(self.main_window, "twin_view"):
+            return
+        if is_active is None:
+            is_active = (
+                self.main_window.twin_view._rviz_process is not None and
+                self.main_window.twin_view._rviz_process.poll() is None
+            )
+        self.btn_rviz_toggle.setText("Stop RViz2 Workspace" if is_active else "Launch RViz2 Workspace")
+        self.btn_rviz_toggle.setStyleSheet(
+            "background-color: #742a2a; padding: 4px 12px; font-weight: 700;"
+            if is_active else
+            "background-color: #2b6cb0; padding: 4px 12px; font-weight: 700;"
+        )
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._sync_rviz_button()
+
+    def _reset_defaults(self) -> None:
+        self.radio_ros_show.setChecked(True)
+        self.radio_term_4.setChecked(True)
+        self.radio_teach_auto.setChecked(True)
+        self._on_ros_toggled(True)
+        self._on_term_toggled(True)
+        self._apply_teach_adaptation()

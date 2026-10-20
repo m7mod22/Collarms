@@ -139,9 +139,9 @@ def main() -> int:
     if stylesheet:
         app.setStyleSheet(stylesheet)
 
-    # 5. Build and Show Main Window Shell
+    # 5. Build and Show Main Window Shell (Maximized for full screen workstation usage)
     window = MainWindow(gate=gate, arm_links=arm_links)
-    window.show()
+    window.showMaximized()
 
     # 6. Run Event Loop & Cleanup on Exit
     try:

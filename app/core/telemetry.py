@@ -150,7 +150,8 @@ class TelemetryDatabase:
             self.db_path = str(mon_dir / "history.db")
         else:
             self.db_path = db_path
-            Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
+
+        Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
 
         self._lock = threading.Lock()
         self._init_schema()

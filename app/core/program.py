@@ -103,6 +103,10 @@ class ProgramCommand:
     gripper_distance_mm: float = 0.0        # Closing distance in mm per side (or total)
 
     @property
+    def command_id(self) -> str:
+        return self.id
+
+    @property
     def circular_sagitta_mm(self) -> float:
         """Distance of virtual point perpendicularly from center of previous and this point."""
         return self.arc_center_offset_mm

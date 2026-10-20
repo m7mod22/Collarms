@@ -1,0 +1,89 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="dual_arm">
+
+  <!-- ===== Dimensions (meters) - placeholders, replace with real ones ===== -->
+  <xacro:property name="base_h"   value="0.05"/>
+  <xacro:property name="upper_l"  value="0.20"/>
+  <xacro:property name="fore_l"   value="0.20"/>
+  <xacro:property name="wrist_l"  value="0.05"/>
+  <xacro:property name="tool_l"   value="0.10"/>
+
+  <!-- ===== Reusable macro: one link with matching visual + collision ===== -->
+  <xacro:macro name="cyl_link" params="name radius length">
+    <link name="${name}">
+      <visual>
+        <origin xyz="0 0 ${length/2}"/>
+        <geometry><cylinder radius="${radius}" length="${length}"/></geometry>
+      </visual>
+      <collision>
+        <origin xyz="0 0 ${length/2}"/>
+        <geometry><cylinder radius="${radius}" length="${length}"/></geometry>
+      </collision>
+    </link>
+  </xacro:macro>
+
+  <!-- ===== Reusable macro: one revolute joint ===== -->
+  <xacro:macro name="rev_joint" params="name parent child z axis lower upper">
+    <joint name="${name}" type="revolute">
+      <parent link="${parent}"/>
+      <child link="${child}"/>
+      <origin xyz="0 0 ${z}"/>
+      <axis xyz="${axis}"/>
+      <limit lower="${lower}" upper="${upper}" effort="10" velocity="1.0"/>
+    </joint>
+  </xacro:macro>
+
+  <!-- ===== The 6-DOF arm macro ===== -->
+  <xacro:macro name="arm6" params="prefix x">
+
+    <link name="${prefix}_mount_frame"/>
+    <joint name="${prefix}_mount" type="fixed">
+      <parent link="world"/>
+      <child link="${prefix}_mount_frame"/>
+      <origin xyz="${x} 0 0"/>
+    </joint>
+
+    <xacro:cyl_link name="${prefix}_base" radius="0.05" length="${base_h}"/>
+    <joint name="${prefix}_base_fix" type="fixed">
+      <parent link="${prefix}_mount_frame"/>
+      <child link="${prefix}_base"/>
+    </joint>
+
+    <!-- link_1: shoulder turret -->
+    <xacro:rev_joint name="${prefix}_joint_1" parent="${prefix}_base" child="${prefix}_link_1"
+                     z="${base_h}" axis="0 0 1" lower="-3.14" upper="3.14"/>
+    <xacro:cyl_link name="${prefix}_link_1" radius="0.035" length="0.05"/>
+
+    <!-- link_2: upper arm -->
+    <xacro:rev_joint name="${prefix}_joint_2" parent="${prefix}_link_1" child="${prefix}_link_2"
+                     z="0.05" axis="0 1 0" lower="-1.57" upper="1.57"/>
+    <xacro:cyl_link name="${prefix}_link_2" radius="0.03" length="${upper_l}"/>
+
+    <!-- link_3: forearm -->
+    <xacro:rev_joint name="${prefix}_joint_3" parent="${prefix}_link_2" child="${prefix}_link_3"
+                     z="${upper_l}" axis="0 1 0" lower="-2.5" upper="2.5"/>
+    <xacro:cyl_link name="${prefix}_link_3" radius="0.025" length="${fore_l}"/>
+
+    <!-- link_4: forearm roll -->
+    <xacro:rev_joint name="${prefix}_joint_4" parent="${prefix}_link_3" child="${prefix}_link_4"
+                     z="${fore_l}" axis="0 0 1" lower="-3.14" upper="3.14"/>
+    <xacro:cyl_link name="${prefix}_link_4" radius="0.02" length="${wrist_l}"/>
+
+    <!-- link_5: wrist pitch -->
+    <xacro:rev_joint name="${prefix}_joint_5" parent="${prefix}_link_4" child="${prefix}_link_5"
+                     z="${wrist_l}" axis="0 1 0" lower="-1.8" upper="1.8"/>
+    <xacro:cyl_link name="${prefix}_link_5" radius="0.02" length="0.04"/>
+
+    <!-- link_6: wrist roll + tool (gripper placeholder) -->
+    <xacro:rev_joint name="${prefix}_joint_6" parent="${prefix}_link_5" child="${prefix}_link_6"
+                     z="0.04" axis="0 0 1" lower="-3.14" upper="3.14"/>
+    <xacro:cyl_link name="${prefix}_link_6" radius="0.02" length="${tool_l}"/>
+
+  </xacro:macro>
+
+  <!-- ===== World + the two arms ===== -->
+  <link name="world"/>
+  <xacro:arm6 prefix="arm_a" x="-0.3"/>
+  <xacro:arm6 prefix="arm_b" x="0.3"/>
+
+</robot>

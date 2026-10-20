@@ -42,12 +42,12 @@ serial:
 
   arm_a:
     port: "/dev/ttyACM0"      # [UPDATE: adjust to match your local USB port, e.g. /dev/ttyUSB0]
-    baudrate: 115200          # Matches Arduino Serial.begin()
+    baudrate: 250000          # Matches Arduino Serial.begin() (250000 baud)
     timeout_s: 0.1            # Non-blocking read timeout for SerialArmLink
 
   arm_b:
     port: "/dev/ttyACM1"      # [UPDATE: adjust to match second Mega's USB port]
-    baudrate: 115200
+    baudrate: 250000
     timeout_s: 0.1
 
 

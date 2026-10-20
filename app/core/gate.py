@@ -24,14 +24,21 @@ from typing import Callable, Deque, Dict, List, Optional, Tuple, Union
 
 from app.core.arm_link import BaseArmLink
 from app.core.protocol import (
+    AchievedResponse,
+    AckResponse,
     ClearFaultCommand,
     CommandType,
+    EnvironmentResponse,
+    FaultResponse,
     GripperCommand,
     HomeCommand,
     JogCommand,
     MoveJointsCommand,
     PingCommand,
+    PositionResponse,
+    ResponseType,
     SetSpeedCommand,
+    StatusResponse,
     StopCommand,
     encode_command,
 )
@@ -214,6 +221,65 @@ class CommandGate:
         self.router = TerminalStreamRouter()
         # Collaboration Modes (e.g. "symmetric": follower_arm -> {mode: leader_arm})
         self._collaboration_modes: Dict[str, Dict[str, str]] = {arm: {} for arm in arm_links}
+
+        for arm_name, link in self._links.items():
+            self._attach_link_listener(arm_name, link)
+
+    def _attach_link_listener(self, arm_name: str, link: BaseArmLink) -> None:
+        def on_response(resp: ResponseType) -> None:
+            if isinstance(resp, AckResponse):
+                self.router.route(
+                    StreamChannel.PROTOCOL,
+                    "[ACK]",
+                    f"[{arm_name}] ACK {resp.seq or ''}".strip(),
+                    arm_name=arm_name,
+                )
+            elif isinstance(resp, AchievedResponse):
+                self.router.route(
+                    StreamChannel.PROTOCOL,
+                    "[ACHIEVED]",
+                    f"[{arm_name}] ACHIEVED {resp.seq}",
+                    arm_name=arm_name,
+                )
+            elif isinstance(resp, FaultResponse):
+                self.router.route(
+                    StreamChannel.PROTOCOL,
+                    "[FAULT]",
+                    f"[{arm_name}] FAULT {resp.seq} J{resp.joint or '?'} {resp.reason}",
+                    arm_name=arm_name,
+                )
+            elif isinstance(resp, PositionResponse):
+                enc_vals = resp.encoder_angles_deg if resp.encoder_angles_deg else resp.stepper_angles_deg
+                enc_str = " ".join(f"{a:.1f}" for a in enc_vals)
+                self.router.route(
+                    StreamChannel.ENCODER,
+                    "[ENC]",
+                    f"[{arm_name}] {enc_str}",
+                    arm_name=arm_name,
+                )
+            elif isinstance(resp, EnvironmentResponse):
+                temp_str = " ".join(f"{t:.1f}C" for t in resp.temperatures_c)
+                curr_str = " ".join(f"{int(c)}mA" for c in resp.currents_ma)
+                self.router.route(
+                    StreamChannel.TEMPERATURE_POWER,
+                    "[TEMP]",
+                    f"[{arm_name}] {temp_str}",
+                    arm_name=arm_name,
+                )
+                self.router.route(
+                    StreamChannel.TEMPERATURE_POWER,
+                    "[PWR]",
+                    f"[{arm_name}] {curr_str}",
+                    arm_name=arm_name,
+                )
+            elif isinstance(resp, StatusResponse):
+                self.router.route(
+                    StreamChannel.SYSTEM_SAFETY,
+                    "[STATUS]",
+                    f"[{arm_name}] {resp.state.value} {resp.message}",
+                    arm_name=arm_name,
+                )
+        link.add_listener(on_response)
 
     def add_listener(self, listener: GateListener) -> None:
         """Register callback for gate state changes: (safety_state, estop_active, min_distance_mm)."""
@@ -430,12 +496,11 @@ class CommandGate:
                 if isinstance(command, MoveJointsCommand):
                     q = command.joint_angles_deg
                     if len(q) == 6:
-                        mirrored_q = [-q[0], q[1], q[2], -q[3], q[4], -q[5]]
-                        mirrored_cmd = MoveJointsCommand(joint_angles_deg=mirrored_q, speed_deg_s=command.speed_deg_s)
+                        mirrored_q = list(q)
+                        mirrored_cmd = MoveJointsCommand(joint_angles_deg=mirrored_q, speed_deg_s=command.speed_deg_s, speed_pct=command.speed_pct)
                         self.submit_command(follower_arm, mirrored_cmd, _is_mirror=True)
                 elif isinstance(command, JogCommand):
-                    mirrored_vel = -command.velocity_deg_s if command.joint_id in (1, 4, 6) else command.velocity_deg_s
-                    mirrored_cmd = JogCommand(joint_id=command.joint_id, velocity_deg_s=mirrored_vel)
+                    mirrored_cmd = JogCommand(joint_id=command.joint_id, velocity_deg_s=command.velocity_deg_s)
                     self.submit_command(follower_arm, mirrored_cmd, _is_mirror=True)
 
     # --------------------------------------------------------------------------
@@ -473,7 +538,7 @@ class CommandGate:
 
         return self.submit_command(target_arm, command)
 
-    def home_arm(self, arm_name: str, joint_id: int = 0) -> Tuple[bool, str]:
+    def home_arm(self, arm_name: str, joint_id: int = 0, speed_pct: Optional[float] = None) -> Tuple[bool, str]:
         """Dispatches homing command to a single arm with safety verification."""
         with self._lock:
             if self._estop_active:
@@ -481,10 +546,24 @@ class CommandGate:
             if self._safety_state == SafetyState.STOP:
                 return False, f"Cannot home: Inter-arm collision STOP ({self._min_distance_mm:.1f} mm)."
 
-            cmd = HomeCommand(joint_id=joint_id)
+            effective_speed = speed_pct if speed_pct is not None else 25.0
+            cmd = MoveJointsCommand(
+                joint_angles_deg=[0.0] * 6,
+                targets_dict={i: 0.0 for i in range(1, 7)},
+                speed_pct=effective_speed,
+                speed_deg_s=effective_speed * 1.5,
+                quiet=False,
+            )
             return self.submit_command(arm_name, cmd)
 
-    def home_all(self, first_arm: str = "arm_a", second_arm: str = "arm_b") -> Tuple[bool, str]:
+    def home_all(
+        self,
+        first_arm: str = "arm_a",
+        second_arm: str = "arm_b",
+        speed_pct: Optional[float] = None,
+        speed_pct_first: Optional[float] = None,
+        speed_pct_second: Optional[float] = None,
+    ) -> Tuple[bool, str]:
         """Sequentially homes arms to prevent simultaneous motion collisions."""
         with self._lock:
             if self._estop_active:
@@ -498,13 +577,16 @@ class CommandGate:
             f"Initiating sequential homing: {first_arm} first, followed by {second_arm}.",
         )
 
+        spd1 = speed_pct_first if speed_pct_first is not None else (speed_pct if speed_pct is not None else 25.0)
+        spd2 = speed_pct_second if speed_pct_second is not None else (speed_pct if speed_pct is not None else 25.0)
+
         # 1. Home first arm
-        ok1, msg1 = self.home_arm(first_arm, joint_id=0)
+        ok1, msg1 = self.home_arm(first_arm, joint_id=0, speed_pct=spd1)
         if not ok1:
             return False, f"Failed homing {first_arm}: {msg1}"
 
         # 2. Home second arm
-        ok2, msg2 = self.home_arm(second_arm, joint_id=0)
+        ok2, msg2 = self.home_arm(second_arm, joint_id=0, speed_pct=spd2)
         if not ok2:
             return False, f"Failed homing {second_arm}: {msg2}"
 

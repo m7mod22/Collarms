@@ -19,11 +19,17 @@ from abc import ABC, abstractmethod
 from typing import Callable, List, Optional
 
 from app.core.protocol import (
+    AchievedResponse,
     AckResponse,
     ArmState,
+    ClearFaultCommand,
     CommandType,
+    ConfigCommand,
+    ConfigOkResponse,
+    EnvironmentResponse,
     ErrorResponse,
     FaultCode,
+    FaultResponse,
     GetPosCommand,
     GetStatusCommand,
     GripperCommand,
@@ -35,6 +41,7 @@ from app.core.protocol import (
     PositionResponse,
     ResponseType,
     SetSpeedCommand,
+    SetZeroCommand,
     StatusResponse,
     StopCommand,
     decode_line,
@@ -98,13 +105,15 @@ class SerialArmLink(BaseArmLink):
         self,
         arm_name: str,
         port: str,
-        baudrate: int = 115200,
+        baudrate: int = 250000,
         timeout_s: float = 0.1,
     ) -> None:
         super().__init__(arm_name)
         self.port = port
         self.baudrate = baudrate
         self.timeout_s = timeout_s
+        self._seq_counter: int = 0
+        self.current_angles: List[float] = [0.0] * 6
 
         self._serial: Optional[Any] = None
         self._tx_queue: queue.Queue[str] = queue.Queue(maxsize=100)
@@ -187,6 +196,10 @@ class SerialArmLink(BaseArmLink):
                     if line_str:
                         response = decode_line(line_str)
                         if response:
+                            if isinstance(response, PositionResponse):
+                                angles = response.encoder_angles_deg or response.stepper_angles_deg
+                                if angles:
+                                    self.current_angles = list(angles)
                             self._notify(response)
             except Exception as exc:
                 logger.error(f"[{self.arm_name}] RX read error: {exc}")
@@ -221,6 +234,11 @@ class FakeArmLink(BaseArmLink):
         self.state: ArmState = ArmState.IDLE
         self.fault_code: FaultCode = FaultCode.NONE
         self.gripper_position: int = 0
+
+        self._active_seq: int = 0
+        self._quiet_move: bool = False
+        self.temperatures_c: List[float] = [25.0] * joint_count
+        self.currents_ma: List[float] = [350.0] * joint_count
 
         self._running = False
         self._sim_thread: Optional[threading.Thread] = None
@@ -258,25 +276,46 @@ class FakeArmLink(BaseArmLink):
                 return True
 
             elif isinstance(command, MoveJointsCommand):
-                angles = list(command.joint_angles_deg)
-                if len(angles) < self.joint_count:
-                    angles.extend([0.0] * (self.joint_count - len(angles)))
-                self.target_angles = angles[:self.joint_count]
-                self.speed_deg_s = command.speed_deg_s
+                if command.targets_dict:
+                    for j_id, ang in command.targets_dict.items():
+                        if 1 <= j_id <= self.joint_count:
+                            self.target_angles[j_id - 1] = ang
+                elif command.joint_angles_deg:
+                    angles = list(command.joint_angles_deg)
+                    if len(angles) < self.joint_count:
+                        angles.extend([0.0] * (self.joint_count - len(angles)))
+                    self.target_angles = angles[:self.joint_count]
+
+                self._active_seq = command.seq or 0
+                self._quiet_move = command.quiet
+                if command.speed_pct is not None:
+                    self.speed_deg_s = (command.speed_pct / 100.0) * 90.0
+                else:
+                    self.speed_deg_s = command.speed_deg_s
+
                 # Zero out jogging
                 self.jog_velocities = [0.0] * self.joint_count
                 self.state = ArmState.MOVING
-                self._notify(AckResponse(command="MOVE", message="Trajectory started"))
+                self._notify(AckResponse(command="MOVE", message=f"Seq {self._active_seq}", seq=self._active_seq))
+                return True
+
+            elif isinstance(command, ConfigCommand):
+                self._notify(ConfigOkResponse(seq=command.seq))
+                return True
+
+            elif isinstance(command, SetZeroCommand):
+                self.current_angles = [0.0] * self.joint_count
+                self.target_angles = [0.0] * self.joint_count
+                self._notify(AckResponse(command="SET_ZERO", message=f"Seq {command.seq}", seq=command.seq))
                 return True
 
             elif isinstance(command, JogCommand):
                 idx = command.joint_id - 1
                 if 0 <= idx < self.joint_count:
                     self.jog_velocities[idx] = command.velocity_deg_s
-                    # If any jog velocity is active, set state to JOGGING
                     any_jog = any(abs(v) > 1e-3 for v in self.jog_velocities)
                     self.state = ArmState.JOGGING if any_jog else ArmState.IDLE
-                    self._notify(AckResponse(command="JOG", message=f"Joint {command.joint_id} jogging"))
+                    self._notify(AckResponse(command="JOG", message=f"Joint {command.joint_id} jogging", seq=command.seq))
                 return True
 
             elif isinstance(command, StopCommand):
@@ -295,7 +334,7 @@ class FakeArmLink(BaseArmLink):
 
             elif isinstance(command, GripperCommand):
                 self.gripper_position = command.position
-                self._notify(AckResponse(command="GRIPPER", message=f"Gripper at {command.position}%"))
+                self._notify(AckResponse(command="GRIPPER", message=f"Gripper at {command.position}%", seq=command.seq))
                 return True
 
             elif isinstance(command, SetSpeedCommand):
@@ -311,15 +350,21 @@ class FakeArmLink(BaseArmLink):
                 self._emit_status()
                 return True
 
+            elif isinstance(command, ClearFaultCommand):
+                self.state = ArmState.IDLE
+                self.fault_code = FaultCode.NONE
+                self._notify(AckResponse(command="CLEAR_FAULT", message="Fault cleared", seq=command.seq))
+                return True
+
         return True
 
     def _emit_position(self) -> None:
-        # Encoder readings track stepper positions with slight simulated sensor noise
         encoder_noisy = [round(a, 2) for a in self.current_angles]
         self._notify(
             PositionResponse(
                 stepper_angles_deg=[round(a, 2) for a in self.current_angles],
                 encoder_angles_deg=encoder_noisy,
+                seq=0,
             )
         )
 
@@ -329,6 +374,15 @@ class FakeArmLink(BaseArmLink):
                 state=self.state,
                 fault_code=self.fault_code,
                 message=f"State: {self.state.value}",
+            )
+        )
+
+    def _emit_environment(self) -> None:
+        self._notify(
+            EnvironmentResponse(
+                temperatures_c=list(self.temperatures_c),
+                currents_ma=list(self.currents_ma),
+                seq=0,
             )
         )
 
@@ -354,6 +408,9 @@ class FakeArmLink(BaseArmLink):
 
                     if all_reached:
                         self.state = ArmState.IDLE
+                        if not self._quiet_move and self._active_seq > 0:
+                            self._notify(AchievedResponse(seq=self._active_seq))
+                            self._active_seq = 0
 
                 elif self.state == ArmState.JOGGING:
                     for i in range(self.joint_count):
@@ -365,5 +422,6 @@ class FakeArmLink(BaseArmLink):
                     telemetry_counter = 0
                     self._emit_position()
                     self._emit_status()
+                    self._emit_environment()
 
             time.sleep(dt)

@@ -1,50 +1,77 @@
-#!/usr/bin/env python3
-"""Bringup launch file for Collarms Dual Arm System (ROS2 Jazzy)."""
-
 import os
-from launch import LaunchDescription
-from launch_ros.actions import Node
+
 from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.conditions import IfCondition
+from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
 
 
 def generate_launch_description():
-    # Read robot URDF file
+    # Fake /joint_states with sliders: for testing only.
+    # Use use_fake_joint_states:=false when the real app publishes /joint_states.
+    use_fake = LaunchConfiguration("use_fake_joint_states")
+    fake_arg = DeclareLaunchArgument(
+        "use_fake_joint_states",
+        default_value="true",
+        description="Publish fake /joint_states with sliders (testing only)",
+    )
+
     urdf_path = os.path.join(
-        os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-        "arm_description",
-        "urdf",
-        "robot.urdf",
+        get_package_share_directory("arm_description"), "urdf", "robot.urdf"
     )
     with open(urdf_path, "r") as f:
-        robot_desc = f.read()
+        robot_description = f.read()
 
-    return LaunchDescription([
-        # Robot State Publisher
-        Node(
-            package="robot_state_publisher",
-            executable="robot_state_publisher",
-            name="robot_state_publisher",
-            output="screen",
-            parameters=[{"robot_description": robot_desc}],
-        ),
-        # Joint State Publisher
-        Node(
-            package="joint_state_publisher",
-            executable="joint_state_publisher",
-            name="joint_state_publisher",
-            output="screen",
-            parameters=[{"rate": 50}],
-        ),
-        # Collision Monitor Node
-        Node(
-            package="arm_collision_monitor",
-            executable="collision_monitor_node.py",
-            name="collision_monitor_node",
-            output="screen",
-            parameters=[{
-                "distance_safe_mm": 100.0,
-                "distance_slow_mm": 80.0,
-                "distance_stop_mm": 30.0,
-            }],
-        ),
-    ])
+    robot_state_publisher = Node(
+        package="robot_state_publisher",
+        executable="robot_state_publisher",
+        parameters=[{"robot_description": robot_description}],
+    )
+
+    joint_gui = Node(
+        package="joint_state_publisher_gui",
+        executable="joint_state_publisher_gui",
+        condition=IfCondition(use_fake),
+    )
+
+    rviz_config = os.path.join(
+        get_package_share_directory("arm_moveit_config"), "config", "dual_arm.rviz"
+    )
+    launch_rviz = LaunchConfiguration("launch_rviz")
+    launch_rviz_arg = DeclareLaunchArgument(
+        "launch_rviz",
+        default_value="false",
+        description="Launch external RViz2 desktop window (optional)",
+    )
+    rviz = Node(
+        package="rviz2",
+        executable="rviz2",
+        arguments=["-d", rviz_config],
+        output="screen",
+        condition=IfCondition(launch_rviz),
+    )
+
+    move_group = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            os.path.join(
+                get_package_share_directory("arm_moveit_config"),
+                "launch", "move_group.launch.py",
+            )
+        )
+    )
+
+    collision_monitor = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            os.path.join(
+                get_package_share_directory("arm_collision_monitor"),
+                "launch", "collision_monitor.launch.py",
+            )
+        )
+    )
+
+    return LaunchDescription(
+        [fake_arg, launch_rviz_arg, robot_state_publisher, joint_gui, move_group, collision_monitor, rviz]
+    )

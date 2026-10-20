@@ -18,11 +18,14 @@ from app.core.storage import (
 
 def test_no_qt_imports():
     """Verify strictly that no Qt modules are loaded by app.core.storage."""
-    import app.core.storage
-
-    loaded_modules = sys.modules.keys()
-    qt_modules = [m for m in loaded_modules if "Qt" in m or "PySide" in m]
-    assert not qt_modules, f"Found unexpected Qt modules: {qt_modules}"
+    import subprocess
+    cmd = [
+        sys.executable,
+        "-c",
+        "import sys, app.core.storage; qt = [m for m in sys.modules if 'Qt' in m or 'PySide' in m]; assert not qt, qt",
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr
 
 
 def test_storage_initialization_and_config_seeding():

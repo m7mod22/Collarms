@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QMenu,
     QPlainTextEdit,
     QPushButton,
     QSlider,
@@ -42,6 +43,7 @@ from app.core.protocol import (
     StatusResponse,
     StopCommand,
 )
+from app.core.telemetry import SystemHealthStatus, evaluate_system_health
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +73,10 @@ class MainWindow(QMainWindow):
 
         self.setWindowTitle("Collarms")
         self.resize(1280, 800)
-        self.setMinimumSize(1024, 680)
+        self.setMinimumSize(1150, 720)
+
+        self.arm_a_pos_labels: list = []
+        self.arm_b_pos_labels: list = []
 
         self._build_ui()
         self._connect_signals()
@@ -107,32 +112,40 @@ class MainWindow(QMainWindow):
         # 1. Top Header Toolbar
         self._build_toolbar()
 
-        # 2. Splitter: Top is Modes, Bottom is Terminal / Log
-        splitter = QSplitter(Qt.Vertical)
-        main_layout.addWidget(splitter)
+        # Terminal layout preference (default: "four")
+        self.terminal_preference = "four"
 
-        # 3. Mode Tabs
+        # 2. Main Vertical Splitter: Top is Middle Workcell (Twin + Modes), Bottom is Terminals
+        self.main_vertical_splitter = QSplitter(Qt.Vertical)
+        main_layout.addWidget(self.main_vertical_splitter)
+
+        # 3. Middle Horizontal Splitter: Left is ROS2 3D Twin, Right is Mode Tabs
+        self.middle_splitter = QSplitter(Qt.Horizontal)
+
+        from app.ui.widgets.twin_view import TwinViewWidget
+        self.twin_view = TwinViewWidget(gate=self.gate, arm_links=self.arm_links, parent=self)
+        self.middle_splitter.addWidget(self.twin_view)
+
         self.mode_tabs = QTabWidget()
         self._build_mode_tabs()
-        splitter.addWidget(self.mode_tabs)
+        if hasattr(self, "show_hide_mode"):
+            self.twin_view.workspace_state_changed.connect(self.show_hide_mode._sync_rviz_button)
+        self.middle_splitter.addWidget(self.mode_tabs)
+        self.middle_splitter.setStretchFactor(0, 1)
+        self.middle_splitter.setStretchFactor(1, 1)
 
-        # 4. Bottom Terminal / Status Console
-        terminal_container = QWidget()
-        term_layout = QVBoxLayout(terminal_container)
-        term_layout.setContentsMargins(0, 4, 0, 0)
-        term_label = QLabel("Serial & Motion Activity Log")
-        term_label.setStyleSheet("font-weight: 700; color: #94a3b8; font-size: 11px;")
-        term_layout.addWidget(term_label)
+        self.main_vertical_splitter.addWidget(self.middle_splitter)
 
-        self.terminal_view = QPlainTextEdit()
-        self.terminal_view.setObjectName("terminalView")
-        self.terminal_view.setReadOnly(True)
-        self.terminal_view.setMaximumBlockCount(500)
-        term_layout.addWidget(self.terminal_view)
+        # 4. Bottom Quad-Terminals Lower Panel (Section 4 of spec)
+        from app.ui.widgets.terminal_panel import QuadTerminalPanel
+        self.terminal_panel = QuadTerminalPanel(gate=self.gate, arm_links=self.arm_links, parent=self)
+        self.terminal_view = self.terminal_panel.term_top_a.editor  # fallback reference for logs
+        self.main_vertical_splitter.addWidget(self.terminal_panel)
+        self.main_vertical_splitter.setStretchFactor(0, 4)
+        self.main_vertical_splitter.setStretchFactor(1, 2)
 
-        splitter.addWidget(terminal_container)
-        splitter.setStretchFactor(0, 4)
-        splitter.setStretchFactor(1, 1)
+        # Tab switch hook to auto-hide terminals in Teach Mode (spec 3.1)
+        self.mode_tabs.currentChanged.connect(self._on_tab_changed)
 
         # 5. Status Bar
         self._build_status_bar()
@@ -140,9 +153,15 @@ class MainWindow(QMainWindow):
     def _build_toolbar(self) -> None:
         toolbar = QToolBar("Safety and Connection Toolbar", self)
         toolbar.setMovable(False)
+        toolbar.setStyleSheet("QToolBar { spacing: 8px; padding: 4px 8px; }")
         self.addToolBar(toolbar)
 
-        # E-STOP Button
+        # 1. Program Name & Logo
+        title_label = QLabel("COLLARMS")
+        title_label.setStyleSheet("font-size: 15px; font-weight: 900; color: #63b3ed; letter-spacing: 1.5px; margin-right: 8px; margin-left: 4px;")
+        toolbar.addWidget(title_label)
+
+        # 2. Emergency Stop Button
         self.estop_btn = QPushButton("EMERGENCY STOP")
         self.estop_btn.setObjectName("estopButton")
         self.estop_btn.setCheckable(True)
@@ -150,44 +169,115 @@ class MainWindow(QMainWindow):
 
         toolbar.addSeparator()
 
-        # Active Arm Selector
-        toolbar.addWidget(QLabel("Target Arm:"))
-        self.arm_selector = QComboBox()
-        self.arm_selector.addItems(["Both Arms", "Arm A", "Arm B"])
-        toolbar.addWidget(self.arm_selector)
+        # 3. Dedicated Direct Homing Action Buttons
+        self.btn_home_all = QPushButton("🏠 Home All")
+        self.btn_home_all.setObjectName("homeButton")
+        self.btn_home_all.setToolTip("Sequentially home both Arm A and Arm B to 0°")
+        self.btn_home_all.clicked.connect(self._on_home_all_clicked)
+        toolbar.addWidget(self.btn_home_all)
+
+        self.btn_home_a = QPushButton("Home A")
+        self.btn_home_a.setToolTip("Home Arm A to 0°")
+        self.btn_home_a.setStyleSheet("padding: 4px 8px; font-weight: 700; font-size: 11px; background-color: #2b6cb0; border-radius: 4px;")
+        self.btn_home_a.clicked.connect(lambda: self._on_home_arm_clicked("arm_a"))
+        toolbar.addWidget(self.btn_home_a)
+
+        self.btn_home_b = QPushButton("Home B")
+        self.btn_home_b.setToolTip("Home Arm B to 0°")
+        self.btn_home_b.setStyleSheet("padding: 4px 8px; font-weight: 700; font-size: 11px; background-color: #c05621; border-radius: 4px;")
+        self.btn_home_b.clicked.connect(lambda: self._on_home_arm_clicked("arm_b"))
+        toolbar.addWidget(self.btn_home_b)
+
+        self.home_btn = self.btn_home_all  # compatibility alias
 
         toolbar.addSeparator()
 
-        # Safety State Badge
-        toolbar.addWidget(QLabel("Safety State:"))
-        self.safety_badge = QLabel("SAFE")
-        self.safety_badge.setObjectName("safetyBadgeSafe")
-        toolbar.addWidget(self.safety_badge)
+        # 4. Arm State Indicators (IDLE, MOVING, RUNNING)
+        lbl_arm_states = QLabel("Arm States:")
+        lbl_arm_states.setStyleSheet("color: #a0aec0; font-weight: 600; margin-left: 4px; margin-right: 2px;")
+        toolbar.addWidget(lbl_arm_states)
 
-        # Min Distance Readout
-        self.min_dist_label = QLabel("Min Distance: > 500 mm")
-        self.min_dist_label.setStyleSheet("font-weight: 600; color: #cbd5e0; margin-left: 8px;")
-        toolbar.addWidget(self.min_dist_label)
+        self.arm_a_state_badge = QLabel("Arm A: IDLE")
+        self.arm_a_state_badge.setAlignment(Qt.AlignCenter)
+        self.arm_a_state_badge.setMinimumWidth(95)
+        self.arm_a_state_badge.setStyleSheet("background-color: #4a5568; color: #e2e8f0; border-radius: 6px; padding: 4px 10px; font-weight: 700; font-size: 11px;")
+        toolbar.addWidget(self.arm_a_state_badge)
+
+        self.arm_b_state_badge = QLabel("Arm B: IDLE")
+        self.arm_b_state_badge.setAlignment(Qt.AlignCenter)
+        self.arm_b_state_badge.setMinimumWidth(95)
+        self.arm_b_state_badge.setStyleSheet("background-color: #4a5568; color: #e2e8f0; border-radius: 6px; padding: 4px 10px; font-weight: 700; font-size: 11px;")
+        toolbar.addWidget(self.arm_b_state_badge)
 
         toolbar.addSeparator()
 
-        # Link Connection Badges
-        self.arm_a_status = QLabel("Arm A: Connected")
-        self.arm_a_status.setStyleSheet("color: #68d391; font-weight: 600; margin-left: 6px;")
-        toolbar.addWidget(self.arm_a_status)
+        # 5. Independent Health Notifiers (Arm A & Arm B)
+        lbl_health_a = QLabel("Arm A Health:")
+        lbl_health_a.setStyleSheet("color: #a0aec0; font-weight: 600; margin-left: 6px; margin-right: 2px;")
+        toolbar.addWidget(lbl_health_a)
 
-        self.arm_b_status = QLabel("Arm B: Connected")
-        self.arm_b_status.setStyleSheet("color: #68d391; font-weight: 600; margin-left: 6px;")
-        toolbar.addWidget(self.arm_b_status)
+        self.arm_a_health_badge = QLabel("Perfect")
+        self.arm_a_health_badge.setAlignment(Qt.AlignCenter)
+        self.arm_a_health_badge.setMinimumWidth(80)
+        self.arm_a_health_badge.setStyleSheet("background-color: #1c4532; color: #48bb78; border: 1px solid #2f855a; border-radius: 6px; padding: 4px 8px; font-weight: 700; font-size: 11px;")
+        toolbar.addWidget(self.arm_a_health_badge)
+
+        lbl_health_b = QLabel("Arm B Health:")
+        lbl_health_b.setStyleSheet("color: #a0aec0; font-weight: 600; margin-left: 6px; margin-right: 2px;")
+        toolbar.addWidget(lbl_health_b)
+
+        self.arm_b_health_badge = QLabel("Perfect")
+        self.arm_b_health_badge.setAlignment(Qt.AlignCenter)
+        self.arm_b_health_badge.setMinimumWidth(80)
+        self.arm_b_health_badge.setStyleSheet("background-color: #1c4532; color: #48bb78; border: 1px solid #2f855a; border-radius: 6px; padding: 4px 8px; font-weight: 700; font-size: 11px;")
+        toolbar.addWidget(self.arm_b_health_badge)
+
+        self.maintenance_badge = self.arm_a_health_badge  # compatibility alias
+
+        toolbar.addSeparator()
+
+        # 6. Collision State Notifier (Far, Close, Almost collided)
+        lbl_collision = QLabel("Collision:")
+        lbl_collision.setStyleSheet("color: #a0aec0; font-weight: 600; margin-left: 6px; margin-right: 2px;")
+        toolbar.addWidget(lbl_collision)
+
+        self.collision_badge = QLabel("Far")
+        self.collision_badge.setAlignment(Qt.AlignCenter)
+        self.collision_badge.setMinimumWidth(80)
+        self.collision_badge.setStyleSheet("background-color: #22543d; color: #68d391; border: 1px solid #38a169; border-radius: 6px; padding: 4px 10px; font-weight: 700; font-size: 11px;")
+        toolbar.addWidget(self.collision_badge)
 
     def _build_mode_tabs(self) -> None:
         """Create tab views for each of the 6 application modes."""
-        self.mode_tabs.addTab(self._create_manual_mode_widget(), "Manual Jog")
-        self.mode_tabs.addTab(self._create_placeholder_mode("Setup Mode", "Hardware calibration, serial ports, limits & cell layout."), "Setup")
-        self.mode_tabs.addTab(self._create_placeholder_mode("Teach Mode", "Saved points table, point-to-point teaching & arm handoffs."), "Teach")
-        self.mode_tabs.addTab(self._create_placeholder_mode("Program Mode", "Two-lane graphical block editor (MoveJ, MoveL, Gripper, Sync)."), "Program")
-        self.mode_tabs.addTab(self._create_placeholder_mode("Run Mode", "Execution control (Start / Pause / Step), current block & recovery."), "Run")
-        self.mode_tabs.addTab(self._create_placeholder_mode("Monitor Mode", "Live joint plots, target vs measured tracking, lost-step analysis."), "Monitor")
+        from app.ui.modes.monitor_mode import MonitorMode
+        from app.ui.modes.manual_mode import ManualJogMode
+        from app.ui.modes.teach_mode import TeachMode
+        from app.ui.modes.run_mode import RunProgramMode
+        from app.ui.modes.analytics_mode import AnalyticsMode
+        from app.ui.modes.show_hide_mode import ShowHideMode
+
+        self.monitor_mode = MonitorMode(gate=self.gate, arm_links=self.arm_links, parent=self)
+        self.mode_tabs.addTab(self.monitor_mode, "Monitor")
+        self.manual_jog_mode = ManualJogMode(gate=self.gate, arm_links=self.arm_links, parent=self)
+        self.manual_mode = self.manual_jog_mode  # backwards compatibility alias
+        self.mode_tabs.addTab(self.manual_jog_mode, "Manual jog")
+        self.teach_mode = TeachMode(gate=self.gate, arm_links=self.arm_links, parent=self)
+        self.mode_tabs.addTab(self.teach_mode, "Teach")
+        self.run_program_mode = RunProgramMode(gate=self.gate, arm_links=self.arm_links, parent=self)
+        self.mode_tabs.addTab(self.run_program_mode, "Run program")
+        self.analytics_mode = AnalyticsMode(gate=self.gate, arm_links=self.arm_links, parent=self)
+        self.mode_tabs.addTab(self.analytics_mode, "Analytics and diagnosis")
+        self.show_hide_mode = ShowHideMode(main_window=self, parent=self)
+        self.mode_tabs.addTab(self.show_hide_mode, "Show & hide")
+
+        self.mode_tabs.currentChanged.connect(self._on_mode_tab_changed)
+
+    def _on_mode_tab_changed(self, index: int) -> None:
+        current_widget = self.mode_tabs.widget(index)
+        if hasattr(current_widget, "_refresh_live_data"):
+            current_widget._refresh_live_data()
+        elif hasattr(current_widget, "_refresh_summary"):
+            current_widget._refresh_summary()
 
     def _create_placeholder_mode(self, title: str, description: str) -> QWidget:
         widget = QWidget()
@@ -318,16 +408,110 @@ class MainWindow(QMainWindow):
 
     @Slot(str, object)
     def _on_telemetry_received(self, arm_name: str, response: ResponseType) -> None:
+        # 1. Forward to TwinViewWidget
+        if hasattr(self, "twin_view"):
+            self.twin_view.on_telemetry(arm_name, response)
+
+        # 2. Forward to AnalyticsMode and update independent Arm A & Arm B health badges
+        if hasattr(self, "analytics_mode"):
+            self.analytics_mode.on_telemetry(arm_name, response)
+            arm_samples = self.analytics_mode._samples.get(arm_name, [])
+            if arm_samples:
+                statuses = [s.health_status for s in arm_samples]
+                status, _ = evaluate_system_health(statuses)
+                badge = getattr(self, "arm_a_health_badge", None) if arm_name == "arm_a" else getattr(self, "arm_b_health_badge", None)
+                if badge is not None:
+                    if status == SystemHealthStatus.OPTIMAL:
+                        badge.setText("Perfect")
+                        badge.setStyleSheet("background-color: #1c4532; color: #48bb78; border: 1px solid #2f855a; border-radius: 6px; padding: 4px 8px; font-weight: 700; font-size: 11px;")
+                    elif status == SystemHealthStatus.OPERATIONAL:
+                        badge.setText("Good")
+                        badge.setStyleSheet("background-color: #22543d; color: #68d391; border: 1px solid #38a169; border-radius: 6px; padding: 4px 8px; font-weight: 700; font-size: 11px;")
+                    elif status == SystemHealthStatus.WARNING:
+                        badge.setText("Poor")
+                        badge.setStyleSheet("background-color: #744210; color: #ecc94b; border: 1px solid #d69e2e; border-radius: 6px; padding: 4px 8px; font-weight: 700; font-size: 11px;")
+                    else:
+                        badge.setText("Faulty")
+                        badge.setStyleSheet("background-color: #742a2a; color: #f56565; border: 1px solid #e53e3e; border-radius: 6px; padding: 4px 8px; font-weight: 700; font-size: 11px;")
+
+        # 3. Forward to MonitorMode
+        if hasattr(self, "monitor_mode") and hasattr(self.monitor_mode, "on_telemetry"):
+            self.monitor_mode.on_telemetry(arm_name, response)
+
         if isinstance(response, PositionResponse):
-            labels = self.arm_a_pos_labels if arm_name == "arm_a" else self.arm_b_pos_labels
-            angles = response.stepper_angles_deg
-            for i in range(min(len(labels), len(angles))):
-                labels[i].setText(f"{angles[i]:.1f}°")
+            angles = response.encoder_angles_deg or response.stepper_angles_deg
+            manual_widget = getattr(self, "manual_jog_mode", getattr(self, "manual_mode", None))
+            if manual_widget and hasattr(manual_widget, "on_telemetry"):
+                manual_widget.on_telemetry(arm_name, angles)
+            if hasattr(self, "teach_mode") and hasattr(self.teach_mode, "on_telemetry"):
+                self.teach_mode.on_telemetry(arm_name, angles)
+
+            labels = getattr(self, "arm_a_pos_labels", []) if arm_name == "arm_a" else getattr(self, "arm_b_pos_labels", [])
+            if labels:
+                for i in range(min(len(labels), len(angles))):
+                    labels[i].setText(f"{angles[i]:.1f}°")
 
         elif isinstance(response, StatusResponse):
             # Log significant status changes
             if response.state == ArmState.FAULT:
                 self._log_message(f"[{arm_name.upper()}] FAULT: {response.message} (code {response.fault_code.value})")
+                badge = getattr(self, "arm_a_health_badge", None) if arm_name == "arm_a" else getattr(self, "arm_b_health_badge", None)
+                if badge is not None:
+                    badge.setText("Faulty")
+                    badge.setStyleSheet("background-color: #742a2a; color: #f56565; border: 1px solid #e53e3e; border-radius: 6px; padding: 4px 8px; font-weight: 700; font-size: 11px;")
+
+    def _get_arm_jog_speed(self, arm_name: str) -> float:
+        """Fetch the current operator-selected jog speed from the Manual Jog panel."""
+        try:
+            manual_widget = getattr(self, "manual_jog_mode", getattr(self, "manual_mode", None))
+            if manual_widget and hasattr(manual_widget, "jog_panel"):
+                arm_widget = getattr(manual_widget.jog_panel, f"{arm_name}_widget", None)
+                if arm_widget and hasattr(arm_widget, "spin_speed"):
+                    return float(arm_widget.spin_speed.value())
+        except Exception:
+            pass
+        return 25.0
+
+    def _on_home_arm_clicked(self, arm_name: str) -> None:
+        """Dispatches homing command to arm at the operator-selected jog speed."""
+        speed = self._get_arm_jog_speed(arm_name)
+        accepted, _ = self.gate.home_arm(arm_name, speed_pct=speed)
+        link = self.arm_links.get(arm_name)
+        if not accepted or (link and not link.is_connected):
+            manual_widget = getattr(self, "manual_jog_mode", getattr(self, "manual_mode", None))
+            if manual_widget and hasattr(manual_widget, "on_telemetry"):
+                manual_widget.on_telemetry(arm_name, [0.0] * 6)
+            if hasattr(self, "teach_mode") and hasattr(self.teach_mode, "on_telemetry"):
+                self.teach_mode.on_telemetry(arm_name, [0.0] * 6)
+
+    def _on_home_all_clicked(self) -> None:
+        """Sequentially homes both arms at their operator-selected jog speeds."""
+        speed_a = self._get_arm_jog_speed("arm_a")
+        speed_b = self._get_arm_jog_speed("arm_b")
+        accepted, _ = self.gate.home_all(speed_pct_first=speed_a, speed_pct_second=speed_b)
+        link_a = self.arm_links.get("arm_a")
+        link_b = self.arm_links.get("arm_b")
+        if not accepted or (link_a and not link_a.is_connected) or (link_b and not link_b.is_connected):
+            manual_widget = getattr(self, "manual_jog_mode", getattr(self, "manual_mode", None))
+            if manual_widget and hasattr(manual_widget, "on_telemetry"):
+                manual_widget.on_telemetry("arm_a", [0.0] * 6)
+                manual_widget.on_telemetry("arm_b", [0.0] * 6)
+            if hasattr(self, "teach_mode") and hasattr(self.teach_mode, "on_telemetry"):
+                self.teach_mode.on_telemetry("arm_a", [0.0] * 6)
+                self.teach_mode.on_telemetry("arm_b", [0.0] * 6)
+
+    def set_ros2_visible(self, visible: bool) -> None:
+        """Toggles the middle ROS2 3D digital twin split screen."""
+        if hasattr(self, "twin_view"):
+            self.twin_view.setVisible(visible)
+        if hasattr(self, "teach_mode"):
+            self.teach_mode.set_ros2_layout(visible)
+
+    def set_terminal_mode(self, mode: str) -> None:
+        """Sets lower terminal layout preference: 'four', 'two', or 'none'."""
+        self.terminal_preference = mode
+        if self.mode_tabs.currentIndex() != 2:
+            self.terminal_panel.set_layout_mode(mode)
 
     def _on_jog_clicked(self, arm_name: str, joint_id: int, step_deg: float) -> None:
         """Jog a joint by submitting a relative increment through the gate."""
@@ -360,3 +544,13 @@ class MainWindow(QMainWindow):
 
     def _log_message(self, text: str) -> None:
         self.terminal_view.appendPlainText(text)
+
+    def _on_tab_changed(self, index: int) -> None:
+        """Section 3.1: In Teach mode (index 2), terminals auto-hide to free full height.
+
+        In all other modes, terminals are restored according to user preference.
+        """
+        if index == 2:
+            self.terminal_panel.hide()
+        else:
+            self.terminal_panel.set_layout_mode(self.terminal_preference)

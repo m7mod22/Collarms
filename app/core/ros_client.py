@@ -93,11 +93,11 @@ class CollisionCalculator:
         self.distance_slow_mm = distance_slow_mm
         self.distance_stop_mm = distance_stop_mm
 
-        # Kinematics instances with workcell mounting transforms
+        # Kinematics instances with workcell mounting transforms (matching robot.urdf)
         self.kin_a = ArmKinematics(
             ArmKinematicParams(
                 arm_name="arm_a",
-                base_x=-250.0,
+                base_x=-300.0,
                 base_y=0.0,
                 base_z=0.0,
                 base_roll=0.0,
@@ -108,12 +108,12 @@ class CollisionCalculator:
         self.kin_b = ArmKinematics(
             ArmKinematicParams(
                 arm_name="arm_b",
-                base_x=250.0,
+                base_x=300.0,
                 base_y=0.0,
                 base_z=0.0,
                 base_roll=0.0,
                 base_pitch=0.0,
-                base_yaw=180.0,
+                base_yaw=0.0,
             )
         )
 
@@ -153,6 +153,13 @@ class CollisionCalculator:
 class RosClientBridge:
     """Coordinates ROS2 topic communication with CommandGate."""
 
+    JOINT_NAMES = [
+        "arm_a_joint_1", "arm_a_joint_2", "arm_a_joint_3",
+        "arm_a_joint_4", "arm_a_joint_5", "arm_a_joint_6",
+        "arm_b_joint_1", "arm_b_joint_2", "arm_b_joint_3",
+        "arm_b_joint_4", "arm_b_joint_5", "arm_b_joint_6",
+    ]
+
     def __init__(
         self,
         gate: CommandGate,
@@ -170,6 +177,10 @@ class RosClientBridge:
         self._running = False
         self._worker_thread: Optional[threading.Thread] = None
         self._ros_node = None
+        self._joint_pub = None
+        self._sub_safety = None
+        self._sub_dist = None
+        self._ros_available = False
 
     def update_joint_positions(self, arm_name: str, joint_angles_deg: List[float]) -> None:
         """Updates internal joint position state for an arm."""
@@ -180,15 +191,51 @@ class RosClientBridge:
                 self._arm_b_joints = list(joint_angles_deg)
 
     def step_evaluation(self) -> Tuple[SafetyState, float]:
-        """Calculates current clearance and updates CommandGate."""
+        """Calculates current clearance, publishes to ROS2, and updates CommandGate."""
         with self._lock:
             q_a = list(self._arm_a_joints)
             q_b = list(self._arm_b_joints)
 
+        # Baseline internal analytical collision check (immediate 50Hz safety)
         dist = self.calc.compute_minimum_distance_mm(q_a, q_b)
         state = self.calc.evaluate_safety_state(dist)
         self.gate.set_safety_state(state, min_distance_mm=dist)
+
+        # Publish /joint_states to ROS2 if active
+        if self._ros_available and self._joint_pub:
+            self._publish_ros_joint_states(q_a, q_b)
+
         return state, dist
+
+    def _publish_ros_joint_states(self, q_a: List[float], q_b: List[float]) -> None:
+        """Publishes sensor_msgs/msg/JointState to /joint_states topic."""
+        try:
+            from sensor_msgs.msg import JointState
+
+            msg = JointState()
+            msg.header.stamp = self._ros_node.get_clock().now().to_msg()
+            msg.name = self.JOINT_NAMES
+            # Convert degrees to radians for ROS standard
+            msg.position = [math.radians(a) for a in q_a] + [math.radians(b) for b in q_b]
+            self._joint_pub.publish(msg)
+        except Exception as exc:
+            logger.debug(f"Failed to publish /joint_states: {exc}")
+
+    def _on_ros_safety_state(self, msg) -> None:
+        """Callback for /safety_state from MoveIt collision_monitor_node."""
+        state_str = str(msg.data).upper().strip()
+        if state_str in ("COLLISION", "STOP"):
+            self.gate.set_safety_state(SafetyState.STOP)
+        elif state_str == "SLOW":
+            self.gate.set_safety_state(SafetyState.SLOW)
+        elif state_str == "SAFE":
+            self.gate.set_safety_state(SafetyState.SAFE)
+
+    def _on_ros_min_distance(self, msg) -> None:
+        """Callback for /min_distance from collision_monitor_node."""
+        dist = float(msg.data)
+        if dist >= 0.0:
+            self.gate._min_distance_mm = dist
 
     def start(self) -> None:
         """Starts background evaluation loop (50 Hz)."""
@@ -215,22 +262,37 @@ class RosClientBridge:
                 except Exception:
                     pass
                 self._ros_node = None
+                self._joint_pub = None
+                self._sub_safety = None
+                self._sub_dist = None
+                self._ros_available = False
 
         if self._worker_thread and self._worker_thread.is_alive():
             self._worker_thread.join(timeout=1.0)
 
     def _try_init_ros(self) -> None:
-        """Attempts to initialize ROS2 node if rclpy is available."""
+        """Attempts to initialize ROS2 node and topics if rclpy is available."""
         try:
             import rclpy
             from rclpy.node import Node
+            from sensor_msgs.msg import JointState
+            from std_msgs.msg import Float32, String
 
             if not rclpy.ok():
                 rclpy.init()
 
             self._ros_node = Node("collarms_app_bridge")
-            logger.info("ROS2 client bridge initialized successfully.")
+            self._joint_pub = self._ros_node.create_publisher(JointState, "/joint_states", 10)
+            self._sub_safety = self._ros_node.create_subscription(
+                String, "/safety_state", self._on_ros_safety_state, 10
+            )
+            self._sub_dist = self._ros_node.create_subscription(
+                Float32, "/min_distance", self._on_ros_min_distance, 10
+            )
+            self._ros_available = True
+            logger.info("ROS2 client bridge initialized (/joint_states, /safety_state, /min_distance).")
         except Exception as exc:
+            self._ros_available = False
             logger.info(f"ROS2 not active or rclpy unavailable ({exc}); operating in standalone simulation mode.")
 
     def _loop(self) -> None:
@@ -238,6 +300,9 @@ class RosClientBridge:
         while self._running:
             try:
                 self.step_evaluation()
+                if self._ros_available and self._ros_node:
+                    import rclpy
+                    rclpy.spin_once(self._ros_node, timeout_sec=0.005)
             except Exception as exc:
                 logger.error(f"Error in collision evaluation step: {exc}")
             time.sleep(0.02)

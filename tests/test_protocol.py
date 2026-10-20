@@ -31,9 +31,14 @@ from app.core.protocol import (
 
 def test_no_qt_imports():
     """Verify strictly that no Qt modules are loaded by app.core.protocol."""
-    loaded_modules = sys.modules.keys()
-    qt_modules = [m for m in loaded_modules if "Qt" in m or "PySide" in m]
-    assert not qt_modules, f"Found unexpected Qt modules: {qt_modules}"
+    import subprocess
+    cmd = [
+        sys.executable,
+        "-c",
+        "import sys, app.core.protocol; qt = [m for m in sys.modules if 'Qt' in m or 'PySide' in m]; assert not qt, qt",
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr
 
 
 def test_command_encoding():
@@ -121,8 +126,97 @@ def test_response_decoding():
     assert decode_line("   \n") is None
 
 
+    # Protocol v2.0: Sequence-numbered commands
+    move_seq_cmd = MoveJointsCommand(
+        seq=17,
+        targets_dict={1: 90.0, 3: -20.0},
+        speed_pct=50.0,
+    )
+    assert encode_command(move_seq_cmd) == "MOVE 17 J1=90.00 J3=-20.00 V=50\n"
+
+    move_quiet_cmd = MoveJointsCommand(
+        seq=18,
+        targets_dict={1: 91.2},
+        quiet=True,
+        speed_pct=80.0,
+    )
+    assert encode_command(move_quiet_cmd) == "MOVE_Q 18 J1=91.20 V=80\n"
+
+    from app.core.protocol import (
+        AchievedResponse,
+        ConfigCommand,
+        ConfigOkResponse,
+        EnvironmentResponse,
+        FaultResponse,
+        SetZeroCommand,
+    )
+
+    # CONFIG
+    cfg_cmd = ConfigCommand(
+        seq=1,
+        joint_id=1,
+        zero_offset=1482,
+        counts_per_deg=11.3778,
+        steps_per_deg=44.4444,
+        min_deg=-170.0,
+        max_deg=170.0,
+        sign=1,
+    )
+    assert encode_command(cfg_cmd) == "CONFIG 1 J1 zero=1482 counts_deg=11.3778 steps_deg=44.4444 min=-170.0 max=170.0 sign=1\n"
+
+    # SET_ZERO
+    assert encode_command(SetZeroCommand(seq=2, joint_id=1)) == "SET_ZERO 2 1\n"
+    assert encode_command(SetZeroCommand(seq=3, joint_id=0)) == "SET_ZERO 3 0\n"
+
+
+def test_protocol_v2_response_decoding():
+    from app.core.protocol import (
+        AchievedResponse,
+        ConfigOkResponse,
+        EnvironmentResponse,
+        FaultResponse,
+    )
+
+    # ACK with sequence number
+    resp = decode_line("ACK 17\n")
+    assert isinstance(resp, AckResponse)
+    assert resp.seq == 17
+
+    # ACHIEVED
+    resp = decode_line("ACHIEVED 17\n")
+    assert isinstance(resp, AchievedResponse)
+    assert resp.seq == 17
+
+    # FAULT with joint and reason
+    resp = decode_line("FAULT 17 J3 LOST_STEPS err=3.4deg\n")
+    assert isinstance(resp, FaultResponse)
+    assert resp.seq == 17
+    assert resp.joint == 3
+    assert resp.reason == "LOST_STEPS err=3.4deg"
+
+    # CONFIG_OK
+    resp = decode_line("CONFIG_OK 1\n")
+    assert isinstance(resp, ConfigOkResponse)
+    assert resp.seq == 1
+
+    # ENV (temperatures + currents)
+    resp = decode_line("ENV 22 25.0 26.1 24.8 30.2 27.5 25.0 450 480 320 600 510 350\n")
+    assert isinstance(resp, EnvironmentResponse)
+    assert resp.seq == 22
+    assert resp.temperatures_c == [25.0, 26.1, 24.8, 30.2, 27.5, 25.0]
+    assert resp.currents_ma == [450.0, 480.0, 320.0, 600.0, 510.0, 350.0]
+
+    # POS with sequence number
+    resp = decode_line("POS 101 0.0 45.0 -90.0 0.0 30.0 0.0 0.1 44.9 -90.1 0.0 29.8 0.1\n")
+    assert isinstance(resp, PositionResponse)
+    assert resp.seq == 101
+    assert resp.stepper_angles_deg == [0.0, 45.0, -90.0, 0.0, 30.0, 0.0]
+    assert resp.encoder_angles_deg == [0.1, 44.9, -90.1, 0.0, 29.8, 0.1]
+
+
 if __name__ == "__main__":
     test_no_qt_imports()
     test_command_encoding()
     test_response_decoding()
+    test_protocol_v2_response_decoding()
     print("ALL PROTOCOL TESTS PASSED SUCCESSFULLY!")

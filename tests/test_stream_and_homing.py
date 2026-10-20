@@ -131,13 +131,13 @@ class TestSequentialHoming:
         ok, msg = gate.submit_command("arm_b", cmd_b)
         assert ok is True
 
-        # Verify Arm A received mirrored joints [-20, 30, 40, -10, 5, -15]
-        assert link_a.target_angles[0] == pytest.approx(-20.0, abs=0.1)
+        # Verify Arm A received identical mirrored joints [20, 30, 40, 10, 5, 15]
+        assert link_a.target_angles[0] == pytest.approx(20.0, abs=0.1)
         assert link_a.target_angles[1] == pytest.approx(30.0, abs=0.1)
         assert link_a.target_angles[2] == pytest.approx(40.0, abs=0.1)
-        assert link_a.target_angles[3] == pytest.approx(-10.0, abs=0.1)
+        assert link_a.target_angles[3] == pytest.approx(10.0, abs=0.1)
         assert link_a.target_angles[4] == pytest.approx(5.0, abs=0.1)
-        assert link_a.target_angles[5] == pytest.approx(-15.0, abs=0.1)
+        assert link_a.target_angles[5] == pytest.approx(15.0, abs=0.1)
 
         # Move Arm A directly: Arm B should NOT follow (one-way leader-follower)
         link_b_pos_before = list(link_b.current_angles)

@@ -23,3 +23,12 @@ Thumbs.db
 
 # User runtime data (XDG paths are outside the repo, but ignore any local dumps)
 *.log
+
+# ROS2 build and install artifacts
+ros2_ws/build/
+ros2_ws/install/
+ros2_ws/log/
+
+# Temporary development / reference folders
+temp_dev/
+

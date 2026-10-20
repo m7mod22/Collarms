@@ -34,8 +34,8 @@ class TestCollisionDistanceCalculator:
         calc = CollisionCalculator()
         # Arm A reaches +X (pitch forward)
         joints_a = [0.0, 60.0, -30.0, 0.0, 0.0, 0.0]
-        # Arm B reaches -X in local (which is +X cell frame, facing Arm A)
-        joints_b = [0.0, 60.0, -30.0, 0.0, 0.0, 0.0]
+        # Arm B turns 180 deg to face Arm A and pitches forward
+        joints_b = [180.0, 60.0, -30.0, 0.0, 0.0, 0.0]
 
         distance_mm = calc.compute_minimum_distance_mm(joints_a, joints_b)
         state = calc.evaluate_safety_state(distance_mm)

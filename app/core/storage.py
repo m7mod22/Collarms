@@ -136,6 +136,14 @@ def _sanitize_filename(name: str) -> str:
 class StorageManager:
     """Manages application persistent storage across standard Linux paths."""
 
+    @staticmethod
+    def get_share_dir() -> Path:
+        return _default_data_dir()
+
+    @staticmethod
+    def get_config_dir() -> Path:
+        return _default_config_dir()
+
     def __init__(
         self,
         config_dir: Optional[Path] = None,

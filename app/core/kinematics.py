@@ -110,25 +110,32 @@ class ArmKinematicParams:
     base_pitch: float = 0.0
     base_yaw: float = 0.0
 
-    # Link lengths (mm)
-    d1: float = 150.0  # Base to shoulder
-    a2: float = 250.0  # Upper arm
-    a3: float = 200.0  # Forearm
-    d4: float = 100.0  # Wrist 1
-    d5: float = 0.0    # Wrist 2 offset
-    d6: float = 80.0   # Tool flange
+    # Link lengths (mm) matching URDF geometry
+    d1: float = 100.0  # Base to shoulder (base_h 50mm + link_1 50mm)
+    a2: float = 200.0  # Upper arm (upper_l)
+    a3: float = 200.0  # Forearm (fore_l)
+    d4: float = 50.0   # Wrist 1 (wrist_l)
+    d5: float = 40.0   # Wrist 2 offset
+    d6: float = 100.0  # Tool flange (tool_l)
 
-    # Joint limits (min_deg, max_deg)
+    # Joint limits (min_deg, max_deg) matching URDF
     joint_limits: List[Tuple[float, float]] = field(
         default_factory=lambda: [
-            (-170.0, 170.0),  # J1: Waist
-            (-90.0, 120.0),   # J2: Shoulder
-            (-150.0, 150.0),  # J3: Elbow
-            (-170.0, 170.0),  # J4: Forearm Roll
-            (-110.0, 110.0),  # J5: Wrist Pitch
-            (-360.0, 360.0),  # J6: Wrist Roll
+            (-180.0, 180.0),  # J1: Turret Yaw [-3.14, 3.14] rad
+            (-90.0, 90.0),    # J2: Shoulder Pitch [-1.57, 1.57] rad
+            (-143.2, 143.2),  # J3: Elbow Pitch [-2.5, 2.5] rad
+            (-180.0, 180.0),  # J4: Forearm Roll [-3.14, 3.14] rad
+            (-103.1, 103.1),  # J5: Wrist Pitch [-1.8, 1.8] rad
+            (-180.0, 180.0),  # J6: Wrist Roll [-3.14, 3.14] rad
         ]
     )
+
+    def __post_init__(self) -> None:
+        if self.base_x == 0.0:
+            if self.arm_name == "arm_a":
+                self.base_x = -300.0
+            elif self.arm_name == "arm_b":
+                self.base_x = 300.0
 
     def base_matrix(self) -> np.ndarray:
         """Homogeneous transform from cell frame to arm base frame."""

@@ -152,8 +152,8 @@ QGroupBox {
     background-color: #1e212b;
     border: 1px solid #2d3748;
     border-radius: 8px;
-    margin-top: 24px;
-    padding: 16px;
+    margin-top: 16px;
+    padding: 10px 8px 8px 8px;
     font-weight: 700;
     color: #cbd5e0;
 }
@@ -161,10 +161,11 @@ QGroupBox {
 QGroupBox::title {
     subcontrol-origin: margin;
     subcontrol-position: top left;
-    left: 12px;
-    padding: 0 6px;
+    left: 10px;
+    padding: 0 4px;
     background-color: #1e212b;
     color: #63b3ed;
+    font-size: 11px;
 }
 
 /* --- Terminal / Log Widget --- */
@@ -210,4 +211,177 @@ QComboBox, QSpinBox, QDoubleSpinBox, QLineEdit {
 
 QComboBox:focus, QLineEdit:focus {
     border-color: #3182ce;
+}
+
+/* --- Badges: Arm States --- */
+QLabel.badge-arm-idle {
+    background-color: #4a5568;
+    color: #e2e8f0;
+    border-radius: 6px;
+    padding: 3px 8px;
+    font-weight: 700;
+    font-size: 11px;
+}
+
+QLabel.badge-arm-moving {
+    background-color: #744210;
+    color: #f6ad55;
+    border: 1px solid #d69e2e;
+    border-radius: 6px;
+    padding: 3px 8px;
+    font-weight: 700;
+    font-size: 11px;
+}
+
+QLabel.badge-arm-running {
+    background-color: #22543d;
+    color: #68d391;
+    border: 1px solid #38a169;
+    border-radius: 6px;
+    padding: 3px 8px;
+    font-weight: 700;
+    font-size: 11px;
+}
+
+/* --- Badges: Maintenance Health --- */
+QLabel.badge-health-perfect {
+    background-color: #1c4532;
+    color: #48bb78;
+    border: 1px solid #2f855a;
+    border-radius: 6px;
+    padding: 3px 8px;
+    font-weight: 700;
+    font-size: 11px;
+}
+
+QLabel.badge-health-good {
+    background-color: #22543d;
+    color: #68d391;
+    border: 1px solid #38a169;
+    border-radius: 6px;
+    padding: 3px 8px;
+    font-weight: 700;
+    font-size: 11px;
+}
+
+QLabel.badge-health-poor {
+    background-color: #744210;
+    color: #f6ad55;
+    border: 1px solid #d69e2e;
+    border-radius: 6px;
+    padding: 3px 8px;
+    font-weight: 700;
+    font-size: 11px;
+}
+
+QLabel.badge-health-faulty {
+    background-color: #742a2a;
+    color: #fc8181;
+    border: 1px solid #e53e3e;
+    border-radius: 6px;
+    padding: 3px 8px;
+    font-weight: 700;
+    font-size: 11px;
+}
+
+/* --- Badges: Collision State --- */
+QLabel.badge-collision-far {
+    background-color: #22543d;
+    color: #68d391;
+    border: 1px solid #38a169;
+    border-radius: 6px;
+    padding: 3px 8px;
+    font-weight: 700;
+    font-size: 11px;
+}
+
+QLabel.badge-collision-close {
+    background-color: #744210;
+    color: #f6ad55;
+    border: 1px solid #d69e2e;
+    border-radius: 6px;
+    padding: 3px 8px;
+    font-weight: 700;
+    font-size: 11px;
+}
+
+QLabel.badge-collision-almost {
+    background-color: #742a2a;
+    color: #fc8181;
+    border: 1px solid #e53e3e;
+    border-radius: 6px;
+    padding: 3px 8px;
+    font-weight: 700;
+    font-size: 11px;
+}
+
+/* --- Go Home Button --- */
+QPushButton#homeButton {
+    background-color: #2b6cb0;
+    color: #ffffff;
+    font-weight: 700;
+    border: 1px solid #3182ce;
+    border-radius: 6px;
+    padding: 6px 14px;
+}
+
+QPushButton#homeButton:hover {
+    background-color: #3182ce;
+    border-color: #63b3ed;
+}
+
+QPushButton#homeButton::menu-indicator {
+    subcontrol-origin: padding;
+    subcontrol-position: center right;
+    right: 6px;
+}
+
+/* --- Page Sliders & ScrollBars --- */
+QScrollArea {
+    border: none;
+    background: transparent;
+}
+
+QScrollBar:vertical {
+    border: none;
+    background: #12141a;
+    width: 10px;
+    margin: 0px 0px 0px 0px;
+    border-radius: 5px;
+}
+
+QScrollBar::handle:vertical {
+    background: #3b4252;
+    min-height: 25px;
+    border-radius: 5px;
+}
+
+QScrollBar::handle:vertical:hover {
+    background: #4c566a;
+}
+
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+    height: 0px;
+}
+
+QScrollBar:horizontal {
+    border: none;
+    background: #12141a;
+    height: 10px;
+    margin: 0px 0px 0px 0px;
+    border-radius: 5px;
+}
+
+QScrollBar::handle:horizontal {
+    background: #3b4252;
+    min-width: 25px;
+    border-radius: 5px;
+}
+
+QScrollBar::handle:horizontal:hover {
+    background: #4c566a;
+}
+
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
+    width: 0px;
 }
