@@ -1,14 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!--This does not replace URDF, and is not an extension of URDF.
-    This is a format for representing semantic information about the robot structure.
-    A URDF file must exist for this robot as well, where the joints and the links that are referenced are defined
--->
 <robot name="dual_arm">
-    <!--GROUPS: Representation of a set of joints and links. This can be useful for specifying DOF to plan for, defining arms, end effectors, etc-->
-    <!--LINKS: When a link is specified, the parent joint of that link (if it exists) is automatically included-->
-    <!--JOINTS: When a joint is specified, the child link of that joint (which will always exist) is automatically included-->
-    <!--CHAINS: When a chain is specified, all the links along the chain (including endpoints) are included in the group. Additionally, all the joints that are parents to included links are also included. This means that joints along the chain and the parent joint of the base link are included in the group-->
-    <!--SUBGROUPS: Groups can also be formed by referencing to already defined group names-->
+    <!-- GROUPS: Dual-arm planning groups -->
     <group name="arm_a">
         <joint name="arm_a_joint_1"/>
         <joint name="arm_a_joint_2"/>
@@ -25,65 +17,41 @@
         <joint name="arm_b_joint_5"/>
         <joint name="arm_b_joint_6"/>
     </group>
-    <!--DISABLE COLLISIONS: By default it is assumed that any link of the robot could potentially come into collision with any other link in the robot. This tag disables collision checking between a specified pair of links. -->
-    <disable_collisions link1="arm_a_base" link2="arm_a_link_1" reason="Adjacent"/>
-    <disable_collisions link1="arm_a_base" link2="arm_a_link_2" reason="Never"/>
-    <disable_collisions link1="arm_a_base" link2="arm_a_link_5" reason="Never"/>
-    <disable_collisions link1="arm_a_base" link2="arm_b_base" reason="Adjacent"/>
-    <disable_collisions link1="arm_a_base" link2="arm_b_link_1" reason="Never"/>
-    <disable_collisions link1="arm_a_base" link2="arm_b_link_2" reason="Never"/>
-    <disable_collisions link1="arm_a_base" link2="arm_b_link_3" reason="Never"/>
-    <disable_collisions link1="arm_a_base" link2="arm_b_link_4" reason="Never"/>
-    <disable_collisions link1="arm_a_base" link2="arm_b_link_5" reason="Never"/>
-    <disable_collisions link1="arm_a_link_1" link2="arm_a_link_2" reason="Adjacent"/>
-    <disable_collisions link1="arm_a_link_1" link2="arm_a_link_3" reason="Never"/>
-    <disable_collisions link1="arm_a_link_1" link2="arm_a_link_4" reason="Never"/>
-    <disable_collisions link1="arm_a_link_1" link2="arm_a_link_5" reason="Never"/>
-    <disable_collisions link1="arm_a_link_1" link2="arm_b_base" reason="Never"/>
-    <disable_collisions link1="arm_a_link_1" link2="arm_b_link_1" reason="Never"/>
-    <disable_collisions link1="arm_a_link_1" link2="arm_b_link_2" reason="Never"/>
-    <disable_collisions link1="arm_a_link_1" link2="arm_b_link_3" reason="Never"/>
-    <disable_collisions link1="arm_a_link_1" link2="arm_b_link_4" reason="Never"/>
-    <disable_collisions link1="arm_a_link_1" link2="arm_b_link_5" reason="Never"/>
-    <disable_collisions link1="arm_a_link_2" link2="arm_a_link_3" reason="Adjacent"/>
-    <disable_collisions link1="arm_a_link_2" link2="arm_a_link_4" reason="Never"/>
-    <disable_collisions link1="arm_a_link_2" link2="arm_a_link_5" reason="Never"/>
-    <disable_collisions link1="arm_a_link_2" link2="arm_a_link_6" reason="Never"/>
-    <disable_collisions link1="arm_a_link_2" link2="arm_b_base" reason="Never"/>
-    <disable_collisions link1="arm_a_link_2" link2="arm_b_link_1" reason="Never"/>
-    <disable_collisions link1="arm_a_link_2" link2="arm_b_link_2" reason="Never"/>
-    <disable_collisions link1="arm_a_link_2" link2="arm_b_link_3" reason="Never"/>
-    <disable_collisions link1="arm_a_link_3" link2="arm_a_link_4" reason="Adjacent"/>
-    <disable_collisions link1="arm_a_link_3" link2="arm_a_link_5" reason="Never"/>
-    <disable_collisions link1="arm_a_link_3" link2="arm_a_link_6" reason="Never"/>
-    <disable_collisions link1="arm_a_link_3" link2="arm_b_base" reason="Never"/>
-    <disable_collisions link1="arm_a_link_3" link2="arm_b_link_1" reason="Never"/>
-    <disable_collisions link1="arm_a_link_3" link2="arm_b_link_2" reason="Never"/>
-    <disable_collisions link1="arm_a_link_4" link2="arm_a_link_5" reason="Adjacent"/>
-    <disable_collisions link1="arm_a_link_4" link2="arm_a_link_6" reason="Never"/>
-    <disable_collisions link1="arm_a_link_4" link2="arm_b_base" reason="Never"/>
-    <disable_collisions link1="arm_a_link_4" link2="arm_b_link_1" reason="Never"/>
-    <disable_collisions link1="arm_a_link_4" link2="arm_b_link_2" reason="Never"/>
-    <disable_collisions link1="arm_a_link_5" link2="arm_a_link_6" reason="Adjacent"/>
-    <disable_collisions link1="arm_a_link_5" link2="arm_b_base" reason="Never"/>
-    <disable_collisions link1="arm_a_link_5" link2="arm_b_link_1" reason="Never"/>
-    <disable_collisions link1="arm_a_link_5" link2="arm_b_link_4" reason="Never"/>
-    <disable_collisions link1="arm_b_base" link2="arm_b_link_1" reason="Adjacent"/>
-    <disable_collisions link1="arm_b_base" link2="arm_b_link_2" reason="Never"/>
-    <disable_collisions link1="arm_b_base" link2="arm_b_link_4" reason="Never"/>
-    <disable_collisions link1="arm_b_base" link2="arm_b_link_5" reason="Never"/>
-    <disable_collisions link1="arm_b_link_1" link2="arm_b_link_2" reason="Adjacent"/>
-    <disable_collisions link1="arm_b_link_1" link2="arm_b_link_3" reason="Never"/>
-    <disable_collisions link1="arm_b_link_1" link2="arm_b_link_4" reason="Never"/>
-    <disable_collisions link1="arm_b_link_1" link2="arm_b_link_5" reason="Never"/>
-    <disable_collisions link1="arm_b_link_2" link2="arm_b_link_3" reason="Adjacent"/>
-    <disable_collisions link1="arm_b_link_2" link2="arm_b_link_4" reason="Never"/>
-    <disable_collisions link1="arm_b_link_2" link2="arm_b_link_5" reason="Never"/>
-    <disable_collisions link1="arm_b_link_2" link2="arm_b_link_6" reason="Never"/>
-    <disable_collisions link1="arm_b_link_3" link2="arm_b_link_4" reason="Adjacent"/>
-    <disable_collisions link1="arm_b_link_3" link2="arm_b_link_5" reason="Never"/>
-    <disable_collisions link1="arm_b_link_3" link2="arm_b_link_6" reason="Never"/>
-    <disable_collisions link1="arm_b_link_4" link2="arm_b_link_5" reason="Adjacent"/>
-    <disable_collisions link1="arm_b_link_4" link2="arm_b_link_6" reason="Never"/>
-    <disable_collisions link1="arm_b_link_5" link2="arm_b_link_6" reason="Adjacent"/>
+
+    <!-- DISABLE COLLISIONS: Arm A Self-Collisions -->
+    <disable_collisions link1="arm_a_base_link" link2="arm_a_shoulder_link" reason="Adjacent"/>
+    <disable_collisions link1="arm_a_base_link" link2="arm_a_bicep_link" reason="Never"/>
+    <disable_collisions link1="arm_a_shoulder_link" link2="arm_a_bicep_link" reason="Adjacent"/>
+    <disable_collisions link1="arm_a_shoulder_link" link2="arm_a_forearm_link" reason="Never"/>
+    <disable_collisions link1="arm_a_bicep_link" link2="arm_a_forearm_link" reason="Adjacent"/>
+    <disable_collisions link1="arm_a_forearm_link" link2="arm_a_spherical_wrist_1_link" reason="Adjacent"/>
+    <disable_collisions link1="arm_a_forearm_link" link2="arm_a_bracelet_link" reason="Never"/>
+    <disable_collisions link1="arm_a_forearm_link" link2="arm_a_end_effector_link" reason="Never"/>
+    <disable_collisions link1="arm_a_spherical_wrist_1_link" link2="arm_a_spherical_wrist_2_link" reason="Adjacent"/>
+    <disable_collisions link1="arm_a_spherical_wrist_1_link" link2="arm_a_bracelet_link" reason="Never"/>
+    <disable_collisions link1="arm_a_spherical_wrist_1_link" link2="arm_a_end_effector_link" reason="Never"/>
+    <disable_collisions link1="arm_a_spherical_wrist_2_link" link2="arm_a_bracelet_link" reason="Adjacent"/>
+    <disable_collisions link1="arm_a_spherical_wrist_2_link" link2="arm_a_end_effector_link" reason="Never"/>
+    <disable_collisions link1="arm_a_bracelet_link" link2="arm_a_end_effector_link" reason="Adjacent"/>
+
+    <!-- DISABLE COLLISIONS: Arm B Self-Collisions -->
+    <disable_collisions link1="arm_b_base_link" link2="arm_b_shoulder_link" reason="Adjacent"/>
+    <disable_collisions link1="arm_b_base_link" link2="arm_b_bicep_link" reason="Never"/>
+    <disable_collisions link1="arm_b_shoulder_link" link2="arm_b_bicep_link" reason="Adjacent"/>
+    <disable_collisions link1="arm_b_shoulder_link" link2="arm_b_forearm_link" reason="Never"/>
+    <disable_collisions link1="arm_b_bicep_link" link2="arm_b_forearm_link" reason="Adjacent"/>
+    <disable_collisions link1="arm_b_forearm_link" link2="arm_b_spherical_wrist_1_link" reason="Adjacent"/>
+    <disable_collisions link1="arm_b_forearm_link" link2="arm_b_bracelet_link" reason="Never"/>
+    <disable_collisions link1="arm_b_forearm_link" link2="arm_b_end_effector_link" reason="Never"/>
+    <disable_collisions link1="arm_b_spherical_wrist_1_link" link2="arm_b_spherical_wrist_2_link" reason="Adjacent"/>
+    <disable_collisions link1="arm_b_spherical_wrist_1_link" link2="arm_b_bracelet_link" reason="Never"/>
+    <disable_collisions link1="arm_b_spherical_wrist_1_link" link2="arm_b_end_effector_link" reason="Never"/>
+    <disable_collisions link1="arm_b_spherical_wrist_2_link" link2="arm_b_bracelet_link" reason="Adjacent"/>
+    <disable_collisions link1="arm_b_spherical_wrist_2_link" link2="arm_b_end_effector_link" reason="Never"/>
+    <disable_collisions link1="arm_b_bracelet_link" link2="arm_b_end_effector_link" reason="Adjacent"/>
+
+    <!-- DISABLE COLLISIONS: Inter-Arm Bases & Mounting -->
+    <disable_collisions link1="arm_a_base_link" link2="arm_b_base_link" reason="Never"/>
+    <disable_collisions link1="arm_a_base_link" link2="arm_b_shoulder_link" reason="Never"/>
+    <disable_collisions link1="arm_b_base_link" link2="arm_a_shoulder_link" reason="Never"/>
 </robot>

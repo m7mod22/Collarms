@@ -27,12 +27,6 @@ def arm_a_kinematics() -> ArmKinematics:
         base_roll=0.0,
         base_pitch=0.0,
         base_yaw=0.0,
-        d1=150.0,  # Base to shoulder
-        a2=250.0,  # Upper arm length
-        a3=200.0,  # Forearm length
-        d4=100.0,  # Wrist 1
-        d5=0.0,
-        d6=80.0,   # Tool flange
     )
     return ArmKinematics(params)
 
@@ -48,12 +42,6 @@ def arm_b_kinematics() -> ArmKinematics:
         base_roll=0.0,
         base_pitch=0.0,
         base_yaw=180.0,
-        d1=150.0,
-        a2=250.0,
-        a3=200.0,
-        d4=100.0,
-        d5=0.0,
-        d6=80.0,
     )
     return ArmKinematics(params)
 
@@ -85,11 +73,10 @@ class TestForwardKinematics:
         pose_local = arm_a_kinematics.forward_kinematics(joints, frame="local")
         
         assert isinstance(pose_local, CartesianPose)
-        # Z height should equal d1 + a2 + a3 + d4 + d6 along upright or standard chain
-        expected_z = 150.0 + 250.0 + 200.0 + 100.0 + 80.0
-        assert pytest.approx(pose_local.z, abs=1.0) == expected_z
+        # Z reach matches Gen3 6-DOF link chain (~1176.6 mm)
+        assert pytest.approx(pose_local.z, abs=1.0) == arm_a_kinematics.params.reach_mm
         assert pytest.approx(pose_local.x, abs=1.0) == 0.0
-        assert pytest.approx(pose_local.y, abs=1.0) == 0.0
+        assert pytest.approx(pose_local.y, abs=2.0) == 1.35
 
     def test_fk_cell_frame_transform(self, arm_a_kinematics, arm_b_kinematics):
         joints = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]

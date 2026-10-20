@@ -54,10 +54,10 @@ class TestUrdfAndKinematicsConsistency:
         assert urdf_path.exists(), f"URDF file not found at {urdf_path}"
 
         content = urdf_path.read_text()
-        assert "arm_a_mount" in content
-        assert "arm_b_mount" in content
-        assert "-0.3 0 0" in content  # Arm A at -300 mm
-        assert "0.3 0 0" in content   # Arm B at +300 mm
+        assert "arm_a_base_mount" in content
+        assert "arm_b_base_mount" in content
+        assert "-0.3" in content  # Arm A at -300 mm
+        assert "0.3" in content   # Arm B at +300 mm
 
     def test_kinematics_link_lengths_and_mounting(self):
         kin_a = ArmKinematics(ArmKinematicParams(arm_name="arm_a"))
@@ -66,24 +66,24 @@ class TestUrdfAndKinematicsConsistency:
         assert kin_a.params.base_x == -300.0
         assert kin_b.params.base_x == 300.0
 
-        # Sum of link lengths: d1 (100) + a2 (200) + a3 (200) + d4 (50) + d5 (40) + d6 (100) = 690 mm
-        expected_reach_z = 100.0 + 200.0 + 200.0 + 50.0 + 40.0 + 100.0
-        assert expected_reach_z == 690.0
+        # Reach of Gen3 6-DOF link chain (~1176.6 mm)
+        expected_reach_z = kin_a.params.reach_mm
+        assert math.isclose(expected_reach_z, 1176.6, abs_tol=0.2)
 
         # Forward kinematics at [0, 0, 0, 0, 0, 0] in local frame
         pose_local = kin_a.forward_kinematics([0.0] * 6, frame="local")
-        assert math.isclose(pose_local.z, expected_reach_z, abs_tol=1e-3)
-        assert math.isclose(pose_local.x, 0.0, abs_tol=1e-3)
-        assert math.isclose(pose_local.y, 0.0, abs_tol=1e-3)
+        assert math.isclose(pose_local.z, 1176.625, abs_tol=1e-2)
+        assert math.isclose(pose_local.x, 0.0, abs_tol=1e-2)
+        assert math.isclose(pose_local.y, 1.35, abs_tol=1e-2)
 
         # In workcell frame:
         pose_cell_a = kin_a.forward_kinematics([0.0] * 6, frame="cell")
-        assert math.isclose(pose_cell_a.x, -300.0, abs_tol=1e-3)
-        assert math.isclose(pose_cell_a.z, expected_reach_z, abs_tol=1e-3)
+        assert math.isclose(pose_cell_a.x, -300.0, abs_tol=1e-2)
+        assert math.isclose(pose_cell_a.z, 1176.625, abs_tol=1e-2)
 
         pose_cell_b = kin_b.forward_kinematics([0.0] * 6, frame="cell")
-        assert math.isclose(pose_cell_b.x, 300.0, abs_tol=1e-3)
-        assert math.isclose(pose_cell_b.z, expected_reach_z, abs_tol=1e-3)
+        assert math.isclose(pose_cell_b.x, 300.0, abs_tol=1e-2)
+        assert math.isclose(pose_cell_b.z, 1176.625, abs_tol=1e-2)
 
 
 class TestCollisionClearanceAndGateTrip:

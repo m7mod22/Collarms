@@ -99,7 +99,7 @@ class JointPose:
 
 @dataclass
 class ArmKinematicParams:
-    """Geometric link parameters and mounting transform for an arm."""
+    """Geometric link parameters and mounting transform for an arm matching Gen3 6-DOF URDF."""
 
     arm_name: str
     # Base mounting transform relative to cell frame (0, 0, 0)
@@ -110,23 +110,24 @@ class ArmKinematicParams:
     base_pitch: float = 0.0
     base_yaw: float = 0.0
 
-    # Link lengths (mm) matching URDF geometry
-    d1: float = 100.0  # Base to shoulder (base_h 50mm + link_1 50mm)
-    a2: float = 200.0  # Upper arm (upper_l)
-    a3: float = 200.0  # Forearm (fore_l)
-    d4: float = 50.0   # Wrist 1 (wrist_l)
-    d5: float = 40.0   # Wrist 2 offset
-    d6: float = 100.0  # Tool flange (tool_l)
+    # Total reach in mm along link chain (1176.6 mm)
+    reach_mm: float = 1176.6
+    d1: float = 156.43   # Base to Joint 1
+    a2: float = 410.0    # Joint 2 to Joint 3 (bicep length)
+    a3: float = 208.43   # Joint 3 to Joint 4 (forearm length)
+    d4: float = 105.93   # Joint 4 to Joint 5
+    d5: float = 105.93   # Joint 5 to Joint 6
+    d6: float = 61.53    # Joint 6 to end-effector flange
 
     # Joint limits (min_deg, max_deg) matching URDF
     joint_limits: List[Tuple[float, float]] = field(
         default_factory=lambda: [
-            (-180.0, 180.0),  # J1: Turret Yaw [-3.14, 3.14] rad
-            (-90.0, 90.0),    # J2: Shoulder Pitch [-1.57, 1.57] rad
-            (-143.2, 143.2),  # J3: Elbow Pitch [-2.5, 2.5] rad
-            (-180.0, 180.0),  # J4: Forearm Roll [-3.14, 3.14] rad
-            (-103.1, 103.1),  # J5: Wrist Pitch [-1.8, 1.8] rad
-            (-180.0, 180.0),  # J6: Wrist Roll [-3.14, 3.14] rad
+            (-180.0, 180.0),  # J1: Continuous / [-180, 180] deg
+            (-128.3, 128.3),  # J2: Shoulder Pitch [-2.24, 2.24] rad
+            (-147.2, 147.2),  # J3: Elbow Pitch [-2.57, 2.57] rad
+            (-180.0, 180.0),  # J4: Wrist Roll [-180, 180] deg
+            (-119.7, 119.7),  # J5: Wrist Pitch [-2.09, 2.09] rad
+            (-180.0, 180.0),  # J6: Wrist Roll [-180, 180] deg
         ]
     )
 
@@ -136,6 +137,8 @@ class ArmKinematicParams:
                 self.base_x = -300.0
             elif self.arm_name == "arm_b":
                 self.base_x = 300.0
+                if self.base_yaw == 0.0:
+                    self.base_yaw = 180.0
 
     def base_matrix(self) -> np.ndarray:
         """Homogeneous transform from cell frame to arm base frame."""
@@ -163,6 +166,26 @@ class TrajectoryWaypoint:
 class ArmKinematics:
     """Forward & Inverse Kinematics solver for 6-DOF articulated arms."""
 
+    # Exact joint relative origins and rotations from GEN3-6DOF_NO-VISION_URDF_ARM_V01.urdf
+    GEN3_JOINTS_XYZ = [
+        [0.0, 0.0, 0.15643],
+        [0.0, 0.005375, -0.12838],
+        [0.0, -0.41, 0.0],
+        [0.0, 0.20843, -0.006375],
+        [0.0, -0.00017505, -0.10593],
+        [0.0, 0.10593, -0.00017505],
+    ]
+    GEN3_JOINTS_RPY = [
+        [-math.pi, 0.0, 0.0],
+        [math.pi / 2, 0.0, 0.0],
+        [math.pi, 0.0, 0.0],
+        [math.pi / 2, 0.0, 0.0],
+        [-math.pi / 2, 0.0, 0.0],
+        [math.pi / 2, 0.0, 0.0],
+    ]
+    GEN3_EE_XYZ = [0.0, 0.0, -0.061525]
+    GEN3_EE_RPY = [math.pi, 0.0, -math.pi]
+
     def __init__(self, params: ArmKinematicParams) -> None:
         self.params = params
         self._t_base = params.base_matrix()
@@ -171,85 +194,32 @@ class ArmKinematics:
     # --- Forward Kinematics ---
 
     def forward_kinematics_transforms(self, joint_angles_deg: List[float]) -> List[np.ndarray]:
-        """Calculates intermediate frame transforms T_0i for i=0..6 in arm local frame."""
-        q_rad = [math.radians(a) for a in joint_angles_deg]
+        """Calculates intermediate frame transforms matching the 6-DOF URDF in local arm frame."""
+        t_curr = np.eye(4, dtype=float)
+        transforms = [t_curr.copy()]
 
-        transforms = [np.eye(4, dtype=float)]
+        for i in range(6):
+            t_orig = np.eye(4, dtype=float)
+            t_orig[:3, :3] = R.from_euler("xyz", self.GEN3_JOINTS_RPY[i], degrees=False).as_matrix()
+            t_orig[:3, 3] = np.array(self.GEN3_JOINTS_XYZ[i]) * 1000.0  # meters -> mm
 
-        # Joint 1: Rotation q1 about Z, translation d1 along Z
-        c1, s1 = math.cos(q_rad[0]), math.sin(q_rad[0])
-        t01 = np.array([
-            [c1, -s1, 0.0, 0.0],
-            [s1,  c1, 0.0, 0.0],
-            [0.0, 0.0, 1.0, self.params.d1],
-            [0.0, 0.0, 0.0, 1.0],
-        ])
-        transforms.append(transforms[-1] @ t01)
+            q_rad = math.radians(joint_angles_deg[i])
+            c, s = math.cos(q_rad), math.sin(q_rad)
+            r_j = np.array([
+                [c, -s, 0.0, 0.0],
+                [s,  c, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ], dtype=float)
 
-        # Joint 2: Rotation q2 about Y, translation a2 along Z (shoulder to elbow)
-        c2, s2 = math.cos(q_rad[1]), math.sin(q_rad[1])
-        t12 = np.array([
-            [ c2, 0.0, s2, 0.0],
-            [0.0, 1.0, 0.0, 0.0],
-            [-s2, 0.0, c2, 0.0],
-            [0.0, 0.0, 0.0, 1.0],
-        ]) @ np.array([
-            [1.0, 0.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0, self.params.a2],
-            [0.0, 0.0, 0.0, 1.0],
-        ])
-        transforms.append(transforms[-1] @ t12)
+            t_curr = t_curr @ t_orig @ r_j
+            transforms.append(t_curr.copy())
 
-        # Joint 3: Rotation q3 about Y, translation a3 along Z (elbow to wrist)
-        c3, s3 = math.cos(q_rad[2]), math.sin(q_rad[2])
-        t23 = np.array([
-            [ c3, 0.0, s3, 0.0],
-            [0.0, 1.0, 0.0, 0.0],
-            [-s3, 0.0, c3, 0.0],
-            [0.0, 0.0, 0.0, 1.0],
-        ]) @ np.array([
-            [1.0, 0.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0, self.params.a3],
-            [0.0, 0.0, 0.0, 1.0],
-        ])
-        transforms.append(transforms[-1] @ t23)
-
-        # Joint 4: Rotation q4 about Z, translation d4 along Z (forearm roll)
-        c4, s4 = math.cos(q_rad[3]), math.sin(q_rad[3])
-        t34 = np.array([
-            [c4, -s4, 0.0, 0.0],
-            [s4,  c4, 0.0, 0.0],
-            [0.0, 0.0, 1.0, self.params.d4],
-            [0.0, 0.0, 0.0, 1.0],
-        ])
-        transforms.append(transforms[-1] @ t34)
-
-        # Joint 5: Rotation q5 about Y, translation d5 along Z (wrist pitch)
-        c5, s5 = math.cos(q_rad[4]), math.sin(q_rad[4])
-        t45 = np.array([
-            [ c5, 0.0, s5, 0.0],
-            [0.0, 1.0, 0.0, 0.0],
-            [-s5, 0.0, c5, 0.0],
-            [0.0, 0.0, 0.0, 1.0],
-        ]) @ np.array([
-            [1.0, 0.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0, self.params.d5],
-            [0.0, 0.0, 0.0, 1.0],
-        ])
-        transforms.append(transforms[-1] @ t45)
-
-        # Joint 6: Rotation q6 about Z, translation d6 along Z (wrist roll / flange)
-        c6, s6 = math.cos(q_rad[5]), math.sin(q_rad[5])
-        t56 = np.array([
-            [c6, -s6, 0.0, 0.0],
-            [s6,  c6, 0.0, 0.0],
-            [0.0, 0.0, 1.0, self.params.d6],
-            [0.0, 0.0, 0.0, 1.0],
-        ])
-        transforms.append(transforms[-1] @ t56)
+        # Tool Flange / End-Effector fixed transform
+        t_ee = np.eye(4, dtype=float)
+        t_ee[:3, :3] = R.from_euler("xyz", self.GEN3_EE_RPY, degrees=False).as_matrix()
+        t_ee[:3, 3] = np.array(self.GEN3_EE_XYZ) * 1000.0
+        transforms.append(t_curr @ t_ee)
 
         return transforms
 
@@ -267,42 +237,39 @@ class ArmKinematics:
 
     def compute_jacobian(self, joint_angles_deg: List[float]) -> np.ndarray:
         """Computes 6x6 geometric Jacobian J where v = J * q_dot (v in mm/s and rad/s)."""
-        transforms = self.forward_kinematics_transforms(joint_angles_deg)
-        p_ee = transforms[-1][:3, 3]
-
-        J = np.zeros((6, 6), dtype=float)
-
-        # Axes of rotation for each joint in local base frame:
-        # Joint 1: Z axis of Frame 0
-        # Joint 2: Y axis of Frame 1
-        # Joint 3: Y axis of Frame 2
-        # Joint 4: Z axis of Frame 3
-        # Joint 5: Y axis of Frame 4
-        # Joint 6: Z axis of Frame 5
-        axes = [
-            transforms[0][:3, 2],  # J1: Z0
-            transforms[1][:3, 1],  # J2: Y1
-            transforms[2][:3, 1],  # J3: Y2
-            transforms[3][:3, 2],  # J4: Z3
-            transforms[4][:3, 1],  # J5: Y4
-            transforms[5][:3, 2],  # J6: Z5
-        ]
-        origins = [
-            transforms[0][:3, 3],
-            transforms[1][:3, 3],
-            transforms[2][:3, 3],
-            transforms[3][:3, 3],
-            transforms[4][:3, 3],
-            transforms[5][:3, 3],
-        ]
+        t_curr = np.eye(4, dtype=float)
+        joint_axes = []
+        joint_origins = []
 
         for i in range(6):
-            z_i = axes[i]
-            p_i = origins[i]
+            t_orig = np.eye(4, dtype=float)
+            t_orig[:3, :3] = R.from_euler("xyz", self.GEN3_JOINTS_RPY[i], degrees=False).as_matrix()
+            t_orig[:3, 3] = np.array(self.GEN3_JOINTS_XYZ[i]) * 1000.0
+            t_pivot = t_curr @ t_orig
+            joint_axes.append(t_pivot[:3, 2])
+            joint_origins.append(t_pivot[:3, 3])
+
+            q_rad = math.radians(joint_angles_deg[i])
+            c, s = math.cos(q_rad), math.sin(q_rad)
+            r_j = np.array([
+                [c, -s, 0.0, 0.0],
+                [s,  c, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ], dtype=float)
+            t_curr = t_pivot @ r_j
+
+        t_ee = np.eye(4, dtype=float)
+        t_ee[:3, :3] = R.from_euler("xyz", self.GEN3_EE_RPY, degrees=False).as_matrix()
+        t_ee[:3, 3] = np.array(self.GEN3_EE_XYZ) * 1000.0
+        p_ee = (t_curr @ t_ee)[:3, 3]
+
+        J = np.zeros((6, 6), dtype=float)
+        for i in range(6):
             # Linear velocity contribution: z_i x (p_ee - p_i)
-            J[:3, i] = np.cross(z_i, p_ee - p_i)
+            J[:3, i] = np.cross(joint_axes[i], p_ee - joint_origins[i])
             # Angular velocity contribution: z_i
-            J[3:, i] = z_i
+            J[3:, i] = joint_axes[i]
 
         return J
 
@@ -334,7 +301,7 @@ class ArmKinematics:
         target_rot = R.from_euler("xyz", [target_local.roll, target_local.pitch, target_local.yaw], degrees=True)
 
         # Check rough reachability
-        max_reach = self.params.d1 + self.params.a2 + self.params.a3 + self.params.d4 + self.params.d5 + self.params.d6 + 50.0
+        max_reach = getattr(self.params, "reach_mm", 1176.6) + 50.0
         if np.linalg.norm(target_pos) > max_reach:
             return False, seed_joints or [0.0] * 6, float(np.linalg.norm(target_pos) - max_reach)
 

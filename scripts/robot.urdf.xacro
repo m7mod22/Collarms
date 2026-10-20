@@ -1,89 +1,268 @@
 <?xml version="1.0"?>
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="dual_arm">
 
-  <!-- ===== Dimensions (meters) - placeholders, replace with real ones ===== -->
-  <xacro:property name="base_h"   value="0.05"/>
-  <xacro:property name="upper_l"  value="0.20"/>
-  <xacro:property name="fore_l"   value="0.20"/>
-  <xacro:property name="wrist_l"  value="0.05"/>
-  <xacro:property name="tool_l"   value="0.10"/>
+  <!-- ============================================================================== -->
+  <!-- 6-DOF Robot Arm Macro (Kinova Gen3 6-DOF No-Vision Configuration)             -->
+  <!-- ============================================================================== -->
+  <xacro:macro name="gen3_6dof_arm" params="prefix x y z yaw color_rgba">
 
-  <!-- ===== Reusable macro: one link with matching visual + collision ===== -->
-  <xacro:macro name="cyl_link" params="name radius length">
-    <link name="${name}">
+    <!-- Mounting Joint from World -->
+    <joint name="${prefix}_base_mount" type="fixed">
+      <parent link="world"/>
+      <child link="${prefix}_base_link"/>
+      <origin xyz="${x} ${y} ${z}" rpy="0 0 ${yaw}"/>
+    </joint>
+
+    <!-- Base Link -->
+    <link name="${prefix}_base_link">
+      <inertial>
+        <origin xyz="-0.000648 -0.000166 0.084487" rpy="0 0 0" />
+        <mass value="1.697" />
+        <inertia ixx="0.004622" ixy="9E-06" ixz="6E-05" iyy="0.004495" iyz="9E-06" izz="0.002079" />
+      </inertial>
       <visual>
-        <origin xyz="0 0 ${length/2}"/>
-        <geometry><cylinder radius="${radius}" length="${length}"/></geometry>
+        <origin xyz="0 0 0" rpy="0 0 0" />
+        <geometry>
+          <mesh filename="package://arm_description/meshes/base_link.STL" />
+        </geometry>
+        <material name="${prefix}_mat">
+          <color rgba="${color_rgba}" />
+        </material>
       </visual>
       <collision>
-        <origin xyz="0 0 ${length/2}"/>
-        <geometry><cylinder radius="${radius}" length="${length}"/></geometry>
+        <origin xyz="0 0 0" rpy="0 0 0" />
+        <geometry>
+          <mesh filename="package://arm_description/meshes/base_link.STL" />
+        </geometry>
       </collision>
     </link>
-  </xacro:macro>
 
-  <!-- ===== Reusable macro: one revolute joint ===== -->
-  <xacro:macro name="rev_joint" params="name parent child z axis lower upper">
-    <joint name="${name}" type="revolute">
-      <parent link="${parent}"/>
-      <child link="${child}"/>
-      <origin xyz="0 0 ${z}"/>
-      <axis xyz="${axis}"/>
-      <limit lower="${lower}" upper="${upper}" effort="10" velocity="1.0"/>
-    </joint>
-  </xacro:macro>
-
-  <!-- ===== The 6-DOF arm macro ===== -->
-  <xacro:macro name="arm6" params="prefix x">
-
-    <link name="${prefix}_mount_frame"/>
-    <joint name="${prefix}_mount" type="fixed">
-      <parent link="world"/>
-      <child link="${prefix}_mount_frame"/>
-      <origin xyz="${x} 0 0"/>
+    <!-- Joint 1: Base to Shoulder -->
+    <joint name="${prefix}_joint_1" type="revolute">
+      <origin xyz="0 0 0.15643" rpy="-3.141592653589793 0 0" />
+      <parent link="${prefix}_base_link" />
+      <child link="${prefix}_shoulder_link" />
+      <axis xyz="0 0 1" />
+      <limit lower="-3.14159" upper="3.14159" effort="39" velocity="1.3963" />
     </joint>
 
-    <xacro:cyl_link name="${prefix}_base" radius="0.05" length="${base_h}"/>
-    <joint name="${prefix}_base_fix" type="fixed">
-      <parent link="${prefix}_mount_frame"/>
-      <child link="${prefix}_base"/>
+    <!-- Shoulder Link -->
+    <link name="${prefix}_shoulder_link">
+      <inertial>
+        <origin xyz="-2.3E-05 -0.010364 -0.07336" rpy="0 0 0" />
+        <mass value="1.377" />
+        <inertia ixx="0.00457" ixy="1E-06" ixz="2E-06" iyy="0.004831" iyz="0.000448" izz="0.001409" />
+      </inertial>
+      <visual>
+        <origin xyz="0 0 0" rpy="0 0 0" />
+        <geometry>
+          <mesh filename="package://arm_description/meshes/shoulder_link.STL" />
+        </geometry>
+        <material name="${prefix}_mat">
+          <color rgba="${color_rgba}" />
+        </material>
+      </visual>
+      <collision>
+        <origin xyz="0 0 0" rpy="0 0 0" />
+        <geometry>
+          <mesh filename="package://arm_description/meshes/shoulder_link.STL" />
+        </geometry>
+      </collision>
+    </link>
+
+    <!-- Joint 2: Shoulder to Bicep -->
+    <joint name="${prefix}_joint_2" type="revolute">
+      <origin xyz="0 0.005375 -0.12838" rpy="1.5707963267948966 0 0" />
+      <parent link="${prefix}_shoulder_link" />
+      <child link="${prefix}_bicep_link" />
+      <axis xyz="0 0 1" />
+      <limit lower="-2.24" upper="2.24" effort="39" velocity="1.3963" />
     </joint>
 
-    <!-- link_1: shoulder turret -->
-    <xacro:rev_joint name="${prefix}_joint_1" parent="${prefix}_base" child="${prefix}_link_1"
-                     z="${base_h}" axis="0 0 1" lower="-3.14" upper="3.14"/>
-    <xacro:cyl_link name="${prefix}_link_1" radius="0.035" length="0.05"/>
+    <!-- Bicep Link -->
+    <link name="${prefix}_bicep_link">
+      <inertial>
+        <origin xyz="3.5E-05 -0.208207 -0.01889" rpy="0 0 0" />
+        <mass value="1.262" />
+        <inertia ixx="0.046752" ixy="-9E-06" ixz="0" iyy="0.00085" iyz="-9.8E-05" izz="0.047188" />
+      </inertial>
+      <visual>
+        <origin xyz="0 0 0" rpy="0 0 0" />
+        <geometry>
+          <mesh filename="package://arm_description/meshes/bicep_link.STL" />
+        </geometry>
+        <material name="${prefix}_mat">
+          <color rgba="${color_rgba}" />
+        </material>
+      </visual>
+      <collision>
+        <origin xyz="0 0 0" rpy="0 0 0" />
+        <geometry>
+          <mesh filename="package://arm_description/meshes/bicep_link.STL" />
+        </geometry>
+      </collision>
+    </link>
 
-    <!-- link_2: upper arm -->
-    <xacro:rev_joint name="${prefix}_joint_2" parent="${prefix}_link_1" child="${prefix}_link_2"
-                     z="0.05" axis="0 1 0" lower="-1.57" upper="1.57"/>
-    <xacro:cyl_link name="${prefix}_link_2" radius="0.03" length="${upper_l}"/>
+    <!-- Joint 3: Bicep to Forearm -->
+    <joint name="${prefix}_joint_3" type="revolute">
+      <origin xyz="0 -0.41 0" rpy="3.141592653589793 0 0" />
+      <parent link="${prefix}_bicep_link" />
+      <child link="${prefix}_forearm_link" />
+      <axis xyz="0 0 1" />
+      <limit lower="-2.57" upper="2.57" effort="39" velocity="1.3963" />
+    </joint>
 
-    <!-- link_3: forearm -->
-    <xacro:rev_joint name="${prefix}_joint_3" parent="${prefix}_link_2" child="${prefix}_link_3"
-                     z="${upper_l}" axis="0 1 0" lower="-2.5" upper="2.5"/>
-    <xacro:cyl_link name="${prefix}_link_3" radius="0.025" length="${fore_l}"/>
+    <!-- Forearm Link -->
+    <link name="${prefix}_forearm_link">
+      <inertial>
+        <origin xyz="1.8E-05 0.076168 -0.01397" rpy="0 0 0" />
+        <mass value="0.93" />
+        <inertia ixx="0.008292" ixy="-1E-06" ixz="0" iyy="0.000628" iyz="0.000432" izz="0.008464" />
+      </inertial>
+      <visual>
+        <origin xyz="0 0 0" rpy="0 0 0" />
+        <geometry>
+          <mesh filename="package://arm_description/meshes/forearm_link.STL" />
+        </geometry>
+        <material name="${prefix}_mat">
+          <color rgba="${color_rgba}" />
+        </material>
+      </visual>
+      <collision>
+        <origin xyz="0 0 0" rpy="0 0 0" />
+        <geometry>
+          <mesh filename="package://arm_description/meshes/forearm_link.STL" />
+        </geometry>
+      </collision>
+    </link>
 
-    <!-- link_4: forearm roll -->
-    <xacro:rev_joint name="${prefix}_joint_4" parent="${prefix}_link_3" child="${prefix}_link_4"
-                     z="${fore_l}" axis="0 0 1" lower="-3.14" upper="3.14"/>
-    <xacro:cyl_link name="${prefix}_link_4" radius="0.02" length="${wrist_l}"/>
+    <!-- Joint 4: Forearm to Spherical Wrist 1 -->
+    <joint name="${prefix}_joint_4" type="revolute">
+      <origin xyz="0 0.20843 -0.006375" rpy="1.5707963267948966 0 0" />
+      <parent link="${prefix}_forearm_link" />
+      <child link="${prefix}_spherical_wrist_1_link" />
+      <axis xyz="0 0 1" />
+      <limit lower="-3.14159" upper="3.14159" effort="9" velocity="1.2218" />
+    </joint>
 
-    <!-- link_5: wrist pitch -->
-    <xacro:rev_joint name="${prefix}_joint_5" parent="${prefix}_link_4" child="${prefix}_link_5"
-                     z="${wrist_l}" axis="0 1 0" lower="-1.8" upper="1.8"/>
-    <xacro:cyl_link name="${prefix}_link_5" radius="0.02" length="0.04"/>
+    <!-- Spherical Wrist 1 Link -->
+    <link name="${prefix}_spherical_wrist_1_link">
+      <inertial>
+        <origin xyz="-1E-06 0.008486 -0.062937" rpy="0 0 0" />
+        <mass value="0.678" />
+        <inertia ixx="0.001645" ixy="0" ixz="0" iyy="0.001666" iyz="-0.000234" izz="0.000389" />
+      </inertial>
+      <visual>
+        <origin xyz="0 0 0" rpy="0 0 0" />
+        <geometry>
+          <mesh filename="package://arm_description/meshes/spherical_wrist_1_link.STL" />
+        </geometry>
+        <material name="${prefix}_mat">
+          <color rgba="${color_rgba}" />
+        </material>
+      </visual>
+      <collision>
+        <origin xyz="0 0 0" rpy="0 0 0" />
+        <geometry>
+          <mesh filename="package://arm_description/meshes/spherical_wrist_1_link.STL" />
+        </geometry>
+      </collision>
+    </link>
 
-    <!-- link_6: wrist roll + tool (gripper placeholder) -->
-    <xacro:rev_joint name="${prefix}_joint_6" parent="${prefix}_link_5" child="${prefix}_link_6"
-                     z="0.04" axis="0 0 1" lower="-3.14" upper="3.14"/>
-    <xacro:cyl_link name="${prefix}_link_6" radius="0.02" length="${tool_l}"/>
+    <!-- Joint 5: Spherical Wrist 1 to Spherical Wrist 2 -->
+    <joint name="${prefix}_joint_5" type="revolute">
+      <origin xyz="0 -0.00017505 -0.10593" rpy="-1.5707963267948966 0 0" />
+      <parent link="${prefix}_spherical_wrist_1_link" />
+      <child link="${prefix}_spherical_wrist_2_link" />
+      <axis xyz="0 0 1" />
+      <limit lower="-2.09" upper="2.09" effort="9" velocity="1.2218" />
+    </joint>
+
+    <!-- Spherical Wrist 2 Link -->
+    <link name="${prefix}_spherical_wrist_2_link">
+      <inertial>
+        <origin xyz="-1E-06 0.046429 -0.008704" rpy="0 0 0" />
+        <mass value="0.678" />
+        <inertia ixx="0.001685" ixy="0" ixz="0" iyy="0.0004" iyz="0.000255" izz="0.001696" />
+      </inertial>
+      <visual>
+        <origin xyz="0 0 0" rpy="0 0 0" />
+        <geometry>
+          <mesh filename="package://arm_description/meshes/spherical_wrist_2_link.STL" />
+        </geometry>
+        <material name="${prefix}_mat">
+          <color rgba="${color_rgba}" />
+        </material>
+      </visual>
+      <collision>
+        <origin xyz="0 0 0" rpy="0 0 0" />
+        <geometry>
+          <mesh filename="package://arm_description/meshes/spherical_wrist_2_link.STL" />
+        </geometry>
+      </collision>
+    </link>
+
+    <!-- Joint 6: Spherical Wrist 2 to Bracelet -->
+    <joint name="${prefix}_joint_6" type="revolute">
+      <origin xyz="0 0.10593 -0.00017505" rpy="1.5707963267948966 0 0" />
+      <parent link="${prefix}_spherical_wrist_2_link" />
+      <child link="${prefix}_bracelet_link" />
+      <axis xyz="0 0 1" />
+      <limit lower="-3.14159" upper="3.14159" effort="9" velocity="1.2218" />
+    </joint>
+
+    <!-- Bracelet Link -->
+    <link name="${prefix}_bracelet_link">
+      <inertial>
+        <origin xyz="-9.3E-05 0.000132 -0.022905" rpy="0 0 0" />
+        <mass value="0.364" />
+        <inertia ixx="0.000214" ixy="0" ixz="1E-06" iyy="0.000223" iyz="-2E-06" izz="0.00024" />
+      </inertial>
+      <visual>
+        <origin xyz="0 0 0" rpy="0 0 0" />
+        <geometry>
+          <mesh filename="package://arm_description/meshes/bracelet_no_vision_link.STL" />
+        </geometry>
+        <material name="${prefix}_mat">
+          <color rgba="${color_rgba}" />
+        </material>
+      </visual>
+      <collision>
+        <origin xyz="0 0 0" rpy="0 0 0" />
+        <geometry>
+          <mesh filename="package://arm_description/meshes/bracelet_no_vision_link.STL" />
+        </geometry>
+      </collision>
+    </link>
+
+    <!-- End-Effector Tool Joint -->
+    <joint name="${prefix}_end_effector" type="fixed">
+      <origin xyz="0 0 -0.061525" rpy="3.141592653589793 0 -3.141592653589793" />
+      <parent link="${prefix}_bracelet_link" />
+      <child link="${prefix}_end_effector_link" />
+      <axis xyz="0 0 0" />
+    </joint>
+
+    <!-- End-Effector Link (Flange / Tool Point) -->
+    <link name="${prefix}_end_effector_link">
+      <inertial>
+        <origin xyz="0 0 0" rpy="0 0 0" />
+        <mass value="0.05" />
+        <inertia ixx="0.0001" ixy="0" ixz="0" iyy="0.0001" iyz="0" izz="0.0001" />
+      </inertial>
+    </link>
 
   </xacro:macro>
 
-  <!-- ===== World + the two arms ===== -->
+  <!-- ============================================================================== -->
+  <!-- Central World Reference Frame & Dual-Arm Mounting                             -->
+  <!-- ============================================================================== -->
   <link name="world"/>
-  <xacro:arm6 prefix="arm_a" x="-0.3"/>
-  <xacro:arm6 prefix="arm_b" x="0.3"/>
+
+  <!-- Arm A: Mounted at X = -0.3m (-300mm), facing forwards (yaw=0) -->
+  <xacro:gen3_6dof_arm prefix="arm_a" x="-0.3" y="0.0" z="0.0" yaw="0.0" color_rgba="0.75 0.75 0.8 1.0" />
+
+  <!-- Arm B: Mounted at X = +0.3m (+300mm), facing Arm A (yaw=3.14159) or forwards -->
+  <xacro:gen3_6dof_arm prefix="arm_b" x="0.3" y="0.0" z="0.0" yaw="3.141592653589793" color_rgba="0.8 0.75 0.7 1.0" />
 
 </robot>
