@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import queue
+import random
 import threading
 import time
 from abc import ABC, abstractmethod
@@ -237,8 +238,52 @@ class FakeArmLink(BaseArmLink):
 
         self._active_seq: int = 0
         self._quiet_move: bool = False
-        self.temperatures_c: List[float] = [25.0] * joint_count
-        self.currents_ma: List[float] = [350.0] * joint_count
+
+        # Realistic NEMA 17 profiles at 12V:
+        # Load differs by kinematic joint (J2/J3 hold gravity torque, J1 swings inertia, J4-J6 wrist/tool)
+        is_arm_b = "b" in self.arm_name.lower()
+        base_mult = 1.03 if is_arm_b else 1.0
+        temp_shift = 0.8 if is_arm_b else 0.0
+
+        self._idle_currents = [
+            round(620.0 * base_mult, 1),   # J1: Turntable rotation
+            round(1180.0 * base_mult, 1),  # J2: Shoulder (carries entire arm weight)
+            round(890.0 * base_mult, 1),   # J3: Elbow (carries forearm and tool)
+            round(540.0 * base_mult, 1),   # J4: Wrist 1
+            round(490.0 * base_mult, 1),   # J5: Wrist 2
+            round(410.0 * base_mult, 1),   # J6: Wrist 3 / Flange
+        ][:joint_count]
+
+        self._moving_currents = [
+            round(1080.0 * base_mult, 1),
+            round(1460.0 * base_mult, 1),
+            round(1210.0 * base_mult, 1),
+            round(760.0 * base_mult, 1),
+            round(680.0 * base_mult, 1),
+            round(570.0 * base_mult, 1),
+        ][:joint_count]
+
+        self._idle_temps = [
+            round(36.5 + temp_shift, 1),
+            round(47.5 + temp_shift, 1),
+            round(41.0 + temp_shift, 1),
+            round(33.5 + temp_shift, 1),
+            round(31.8 + temp_shift, 1),
+            round(28.5 + temp_shift, 1),
+        ][:joint_count]
+
+        self._moving_temps = [
+            round(41.0 + temp_shift, 1),
+            round(53.0 + temp_shift, 1),
+            round(45.0 + temp_shift, 1),
+            round(36.5 + temp_shift, 1),
+            round(34.0 + temp_shift, 1),
+            round(30.5 + temp_shift, 1),
+        ][:joint_count]
+
+        self._raw_temps: List[float] = list(self._idle_temps)
+        self.temperatures_c: List[float] = list(self._idle_temps)
+        self.currents_ma: List[float] = list(self._idle_currents)
 
         self._running = False
         self._sim_thread: Optional[threading.Thread] = None
@@ -415,6 +460,26 @@ class FakeArmLink(BaseArmLink):
                 elif self.state == ArmState.JOGGING:
                     for i in range(self.joint_count):
                         self.current_angles[i] += self.jog_velocities[i] * self.speed_scale * dt
+
+                # Dynamically update current draw and thermal progression per joint
+                for i in range(self.joint_count):
+                    is_active = (
+                        self.state in (ArmState.MOVING, ArmState.JOGGING, ArmState.HOMING)
+                        and (abs(self.target_angles[i] - self.current_angles[i]) > 0.02 or abs(self.jog_velocities[i]) > 0.01)
+                    )
+                    target_c = self._moving_currents[i] if is_active else self._idle_currents[i]
+                    target_t = self._moving_temps[i] if is_active else self._idle_temps[i]
+
+                    # Current responds instantly with realistic +-3mA sensor noise
+                    noise_i = random.uniform(-3.5, 3.5)
+                    self.currents_ma[i] = round(max(50.0, target_c + noise_i), 1)
+
+                    # Temperature responds smoothly with thermal inertia and thermodynamic breathing
+                    alpha = 0.025 if is_active else 0.005
+                    self._raw_temps[i] += alpha * (target_t - self._raw_temps[i])
+                    # Real thermistor ADC / ambient micro-fluctuation noise (+-0.2 C)
+                    noise_t = random.uniform(-0.22, 0.22)
+                    self.temperatures_c[i] = round(self._raw_temps[i] + noise_t, 1)
 
                 # Periodic telemetry output (at 10 Hz)
                 telemetry_counter += 1

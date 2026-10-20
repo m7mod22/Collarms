@@ -323,3 +323,38 @@ arms:
       max_stroke_mm: 50.0      # Maximum opening distance in mm
       open_position_mm: 50.0   # Target position value for fully open state (mm)
       closed_position_mm: 0.0  # Target position value for fully closed state (mm)
+
+
+# ==============================================================================
+# MONITORING & GRAPH CONFIGURATION
+# ==============================================================================
+monitoring:
+  # Voltage supply rating for power calculation (W = A * V)
+  voltage_v: 12.0
+
+  # Graph Y-axis limits
+  graph_limits:
+    current:
+      min_ma: 0.0
+      max_ma: 3000.0        # 0 to 3000 mA (0.0 to 3.0 A)
+    temperature:
+      min_c: 15.0
+      max_c: 85.0           # 15 to 85 °C
+    power:
+      # If auto_from_current is true: max_motor_w = (max_ma / 1000) * voltage_v
+      auto_from_current: true
+      min_w: 0.0
+      max_motor_w: 36.0     # 3.0 A * 12.0 V = 36.0 W
+      max_total_w: 120.0    # Total arm power limit in Watts (6 motors)
+
+  # Graph X-axis time window spans (in seconds)
+  time_windows:
+    last_minute: 60         # 60s window (-60 to 0 seconds)
+    last_10_minutes: 600    # 10 minutes (-600 to 0 seconds)
+    last_hour: 3600         # 1 hour (-3600 to 0 seconds)
+    last_day: 86400         # 24 hours (-86400 to 0 seconds)
+    last_week: 604800       # 7 days (-604800 to 0 seconds)
+    last_month: 2592000     # 30 days (-2592000 to 0 seconds)
+    last_3_months: 7776000  # 90 days
+    last_6_months: 15552000 # 180 days
+

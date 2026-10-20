@@ -54,7 +54,7 @@ class MotorTelemetrySample:
     target_deg: float
     actual_deg: float
     current_ma: float
-    voltage_v: float = 24.0
+    voltage_v: float = 12.0
     temperature_c: float = 30.0
     lost_steps: int = 0
     timestamp: float = field(default_factory=time.time)
@@ -142,7 +142,7 @@ class CycleOverlayData:
 class TelemetryDatabase:
     """SQLite multi-tier database for high-throughput metrics and historical trends."""
 
-    def __init__(self, db_path: Optional[str] = None) -> None:
+    def __init__(self, db_path: Optional[str] = None, auto_seed: bool = False) -> None:
         if db_path is None:
             share_dir = StorageManager.get_share_dir()
             mon_dir = share_dir / "monitoring"
@@ -155,6 +155,8 @@ class TelemetryDatabase:
 
         self._lock = threading.Lock()
         self._init_schema()
+        if auto_seed:
+            self.seed_historical_samples_if_empty()
 
     def _get_connection(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, timeout=10.0)
@@ -290,6 +292,133 @@ class TelemetryDatabase:
                 )
             results.reverse()  # Return in chronological order
             return results
+
+    def query_history_timeline(
+        self,
+        arm: str,
+        start_time: float,
+        end_time: float,
+        joint_id: Optional[int] = None,
+        metric: str = "current",
+        max_points: int = 150,
+    ) -> Tuple[List[float], List[float]]:
+        """Queries time-series telemetry between start_time and end_time.
+
+        Returns (x_vals, y_vals):
+          - x_vals: Timestamps relative to end_time in seconds (e.g. -60.0 to 0.0).
+          - y_vals: Floating point values for the requested metric:
+              - 'current': Amperes (A)
+              - 'temperature': Celsius (°C)
+              - 'power': Watts (W)
+            If joint_id is None and metric == 'power', returns total arm power.
+        """
+        if end_time <= start_time:
+            return [], []
+
+        span = end_time - start_time
+        bucket_s = max(0.05, span / float(max(10, max_points)))
+
+        with self._lock, self._get_connection() as conn:
+            if joint_id is not None:
+                if metric == "current":
+                    val_expr = "current_ma / 1000.0"
+                elif metric == "temperature":
+                    val_expr = "temperature_c"
+                else:  # power
+                    val_expr = "power_w"
+
+                query = f"""
+                    SELECT
+                        (CAST(timestamp / ? AS INTEGER) * ?) AS t_bucket,
+                        AVG({val_expr}) AS val
+                    FROM telemetry_raw
+                    WHERE arm = ? AND joint_id = ? AND timestamp BETWEEN ? AND ?
+                    GROUP BY t_bucket
+                    ORDER BY t_bucket ASC
+                """
+                cursor = conn.execute(query, (bucket_s, bucket_s, arm, joint_id, start_time, end_time))
+                rows = cursor.fetchall()
+            else:
+                # Total power summed across joints per bucket
+                query = """
+                    SELECT
+                        t_bucket,
+                        SUM(avg_joint_pwr) AS val
+                    FROM (
+                        SELECT
+                            (CAST(timestamp / ? AS INTEGER) * ?) AS t_bucket,
+                            joint_id,
+                            AVG(power_w) AS avg_joint_pwr
+                        FROM telemetry_raw
+                        WHERE arm = ? AND timestamp BETWEEN ? AND ?
+                        GROUP BY t_bucket, joint_id
+                    )
+                    GROUP BY t_bucket
+                    ORDER BY t_bucket ASC
+                """
+                cursor = conn.execute(query, (bucket_s, bucket_s, arm, start_time, end_time))
+                rows = cursor.fetchall()
+
+            x_vals = []
+            y_vals = []
+            for r in rows:
+                t_rel = float(r[0]) - end_time
+                x_vals.append(t_rel)
+                y_vals.append(float(r[1]))
+
+            return x_vals, y_vals
+
+    def seed_historical_samples_if_empty(self) -> None:
+        """Seeds realistic historical telemetry (spanning past 7 days) if database is fresh."""
+        try:
+            with self._lock, self._get_connection() as conn:
+                count = conn.execute("SELECT COUNT(*) FROM telemetry_raw").fetchone()[0]
+                if count >= 30:
+                    return
+        except Exception:
+            return
+
+        now = time.time()
+        samples: List[MotorTelemetrySample] = []
+        baselines = {
+            "arm_a": [(620.0, 36.5), (1180.0, 47.5), (890.0, 41.0), (540.0, 33.5), (490.0, 31.8), (410.0, 28.5)],
+            "arm_b": [(640.0, 37.2), (1210.0, 48.2), (915.0, 41.8), (555.0, 34.0), (505.0, 32.2), (425.0, 29.0)],
+        }
+
+        # Shifts in the past: 6 days ago, 3 days ago, 1 day ago, 4 hours ago, 15 min ago
+        shifts_ago = [
+            (6 * 86400, 25),
+            (3 * 86400, 25),
+            (1 * 86400, 30),
+            (4 * 3600, 25),
+            (15 * 60, 25),
+        ]
+
+        import random
+        for offset_s, count_pts in shifts_ago:
+            base_t = now - offset_s
+            for step in range(count_pts):
+                t_stamp = base_t + step * 25.0
+                active = (step % 8) < 4
+                for arm in ("arm_a", "arm_b"):
+                    for j_idx, (curr_b, temp_b) in enumerate(baselines[arm]):
+                        mult = 1.35 if active else 1.0
+                        c = (curr_b * mult) + random.uniform(-4.0, 4.0)
+                        temp_delta = 4.5 if active else 0.0
+                        t = temp_b + temp_delta + random.uniform(-0.25, 0.25)
+                        sample = MotorTelemetrySample(
+                            arm=arm,
+                            joint_id=j_idx + 1,
+                            target_deg=0.0,
+                            actual_deg=0.0,
+                            current_ma=round(c, 1),
+                            voltage_v=12.0,
+                            temperature_c=round(t, 1),
+                            timestamp=t_stamp,
+                        )
+                        samples.append(sample)
+
+        self.insert_raw_batch(samples)
 
     # --- Program Cycle History & Overlay ---
 
@@ -446,7 +575,7 @@ class TelemetryManager:
         target_deg: float,
         actual_deg: float,
         current_ma: float,
-        voltage_v: float = 24.0,
+        voltage_v: float = 12.0,
         temperature_c: float = 30.0,
         lost_steps: int = 0,
     ) -> MotorTelemetrySample:

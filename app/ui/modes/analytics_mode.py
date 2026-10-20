@@ -196,10 +196,24 @@ class AnalyticsMode(QWidget):
         self.arm_links = arm_links
         self.storage = StorageManager()
 
-        # Cache of latest 12 motor samples
+        # Cache of latest 12 motor samples with realistic NEMA 17 profiles at 12V
         self._samples: Dict[str, List[MotorTelemetrySample]] = {
-            "arm_a": [MotorTelemetrySample(arm="arm_a", joint_id=i+1, target_deg=0.0, actual_deg=0.0, current_ma=450.0, temperature_c=30.0) for i in range(6)],
-            "arm_b": [MotorTelemetrySample(arm="arm_b", joint_id=i+1, target_deg=0.0, actual_deg=0.0, current_ma=450.0, temperature_c=30.0) for i in range(6)],
+            "arm_a": [
+                MotorTelemetrySample(arm="arm_a", joint_id=1, target_deg=0.0, actual_deg=0.0, current_ma=620.0, voltage_v=12.0, temperature_c=36.5),
+                MotorTelemetrySample(arm="arm_a", joint_id=2, target_deg=0.0, actual_deg=0.0, current_ma=1180.0, voltage_v=12.0, temperature_c=47.5),
+                MotorTelemetrySample(arm="arm_a", joint_id=3, target_deg=0.0, actual_deg=0.0, current_ma=890.0, voltage_v=12.0, temperature_c=41.0),
+                MotorTelemetrySample(arm="arm_a", joint_id=4, target_deg=0.0, actual_deg=0.0, current_ma=540.0, voltage_v=12.0, temperature_c=33.5),
+                MotorTelemetrySample(arm="arm_a", joint_id=5, target_deg=0.0, actual_deg=0.0, current_ma=490.0, voltage_v=12.0, temperature_c=31.8),
+                MotorTelemetrySample(arm="arm_a", joint_id=6, target_deg=0.0, actual_deg=0.0, current_ma=410.0, voltage_v=12.0, temperature_c=28.5),
+            ],
+            "arm_b": [
+                MotorTelemetrySample(arm="arm_b", joint_id=1, target_deg=0.0, actual_deg=0.0, current_ma=645.0, voltage_v=12.0, temperature_c=37.2),
+                MotorTelemetrySample(arm="arm_b", joint_id=2, target_deg=0.0, actual_deg=0.0, current_ma=1210.0, voltage_v=12.0, temperature_c=48.2),
+                MotorTelemetrySample(arm="arm_b", joint_id=3, target_deg=0.0, actual_deg=0.0, current_ma=915.0, voltage_v=12.0, temperature_c=41.8),
+                MotorTelemetrySample(arm="arm_b", joint_id=4, target_deg=0.0, actual_deg=0.0, current_ma=555.0, voltage_v=12.0, temperature_c=34.0),
+                MotorTelemetrySample(arm="arm_b", joint_id=5, target_deg=0.0, actual_deg=0.0, current_ma=505.0, voltage_v=12.0, temperature_c=32.2),
+                MotorTelemetrySample(arm="arm_b", joint_id=6, target_deg=0.0, actual_deg=0.0, current_ma=425.0, voltage_v=12.0, temperature_c=29.0),
+            ],
         }
 
         self._build_ui()
@@ -362,8 +376,12 @@ class AnalyticsMode(QWidget):
         samples = self._samples.get(arm_name, [])
         cards = self.cards_a if arm_name == "arm_a" else self.cards_b
 
-        degrees = getattr(response, "actual_degrees", None)
-        currents = getattr(response, "motor_currents_ma", None)
+        degrees = (
+            getattr(response, "actual_degrees", None)
+            or getattr(response, "stepper_angles_deg", None)
+            or getattr(response, "encoder_angles_deg", None)
+        )
+        currents = getattr(response, "currents_ma", getattr(response, "motor_currents_ma", None))
         temps = getattr(response, "temperatures_c", None)
 
         for i in range(min(6, len(samples))):
