@@ -68,7 +68,7 @@ class FaultCode(IntEnum):
 @dataclass(frozen=True)
 class PingCommand:
     """Heartbeat packet sent periodically by the control loop."""
-    seq: int
+    seq: int = 0
 
     def encode(self) -> str:
         return f"PING {self.seq}\n"
@@ -98,8 +98,16 @@ class MoveJointsCommand:
                 angles_str = " ".join(f"{angle:.2f}" for angle in self.joint_angles_deg)
                 return f"{verb} {self.seq} {angles_str} {self.speed_deg_s:.2f}\n"
         else:
-            angles_str = " ".join(f"{angle:.2f}" for angle in self.joint_angles_deg)
-            return f"MOVE {angles_str} {self.speed_deg_s:.2f}\n"
+            if self.targets_dict:
+                parts = [f"J{j}={val:.2f}" for j, val in sorted(self.targets_dict.items())]
+                spd = f"V={self.speed_pct:.0f}" if self.speed_pct is not None else f"V={self.speed_deg_s:.0f}"
+                return f"{verb} 0 {' '.join(parts)} {spd}\n"
+            elif self.speed_pct is not None:
+                parts = [f"J{i+1}={angle:.2f}" for i, angle in enumerate(self.joint_angles_deg)]
+                return f"{verb} 0 {' '.join(parts)} V={self.speed_pct:.0f}\n"
+            else:
+                angles_str = " ".join(f"{angle:.2f}" for angle in self.joint_angles_deg)
+                return f"MOVE {angles_str} {self.speed_deg_s:.2f}\n"
 
 
 @dataclass(frozen=True)
@@ -127,11 +135,13 @@ class StopCommand:
 class HomeCommand:
     """Home a specific joint or all joints if joint_id is None or 0."""
     joint_id: Optional[int] = None
+    seq: Optional[int] = None
 
     def encode(self) -> str:
+        seq_str = f" {self.seq}" if self.seq is not None else ""
         if self.joint_id is not None and self.joint_id > 0:
-            return f"HOME {self.joint_id}\n"
-        return "HOME\n"
+            return f"HOME{seq_str} {self.joint_id}\n"
+        return f"HOME{seq_str}\n"
 
 
 @dataclass(frozen=True)

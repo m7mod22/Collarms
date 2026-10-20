@@ -55,6 +55,12 @@ void ProtocolParser::parse_line(char* line) {
         _engine.emergency_stop();
         Serial.println(F("ACK 0"));
 
+    } else if (strcmp(token, "HOME") == 0) {
+        handle_home(strtok(nullptr, ""));
+
+    } else if (strcmp(token, "JOG") == 0) {
+        handle_jog(strtok(nullptr, ""));
+
     } else if (strcmp(token, "CONFIG") == 0) {
         handle_config(strtok(nullptr, ""));
 
@@ -197,6 +203,78 @@ void ProtocolParser::handle_set_zero(char* args) {
     }
 
     send_ack(seq);
+}
+
+void ProtocolParser::handle_home(char* args) {
+    uint32_t seq = 0;
+    uint8_t joint_id = 0;
+    if (args) {
+        char* tok1 = strtok(args, " ");
+        char* tok2 = strtok(nullptr, " ");
+        if (tok2) {
+            seq = strtoul(tok1, nullptr, 10);
+            joint_id = (uint8_t)atoi(tok2);
+        } else if (tok1) {
+            uint32_t val = strtoul(tok1, nullptr, 10);
+            if (val <= 6) {
+                joint_id = (uint8_t)val;
+            } else {
+                seq = val;
+            }
+        }
+    }
+
+    float zeros[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    bool mask[6] = {false, false, false, false, false, false};
+    if (joint_id >= 1 && joint_id <= 6) {
+        mask[joint_id - 1] = true;
+    } else {
+        for (uint8_t i = 0; i < 6; i++) mask[i] = true;
+    }
+
+    if (_engine.move_j(seq, zeros, mask, 25.0f, false)) {
+        send_ack(seq);
+    } else {
+        send_fault(seq, _engine.get_fault_joint(), "HOME_REJECTED");
+    }
+}
+
+void ProtocolParser::handle_jog(char* args) {
+    if (!args) {
+        Serial.println(F("ERR JOG_SYNTAX"));
+        return;
+    }
+    char* tok1 = strtok(args, " ");
+    char* tok2 = strtok(nullptr, " ");
+    char* tok3 = strtok(nullptr, " ");
+
+    uint32_t seq = 0;
+    uint8_t joint_id = 1;
+    float velocity = 0.0f;
+
+    if (tok3) {
+        seq = strtoul(tok1, nullptr, 10);
+        joint_id = (uint8_t)atoi(tok2);
+        velocity = atof(tok3);
+    } else if (tok2) {
+        joint_id = (uint8_t)atoi(tok1);
+        velocity = atof(tok2);
+    }
+
+    if (joint_id >= 1 && joint_id <= 6) {
+        uint8_t idx = joint_id - 1;
+        float current_ang = _engine.get_stepper_angle(idx);
+        float delta = velocity * 0.1f;
+        float target = current_ang + delta;
+        float targets[6] = {0};
+        bool mask[6] = {false};
+        targets[idx] = target;
+        mask[idx] = true;
+        _engine.move_j(seq, targets, mask, abs(velocity) > 0 ? abs(velocity) : 25.0f, true);
+        send_ack(seq);
+    } else {
+        Serial.println(F("ERR INVALID_JOINT"));
+    }
 }
 
 void ProtocolParser::send_ack(uint32_t seq) {

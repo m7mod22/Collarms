@@ -32,6 +32,8 @@ private:
 
     void parse_line(char* line);
     void handle_move(char* args, bool quiet);
+    void handle_home(char* args);
+    void handle_jog(char* args);
     void handle_config(char* args);
     void handle_set_zero(char* args);
 };

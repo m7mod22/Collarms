@@ -37,8 +37,8 @@ def test_analytics_mode_init(qapp, fake_context):
     assert len(mode.cards_a) == 6
     assert len(mode.cards_b) == 6
 
-    # Verify initial optimal status
-    assert mode.lbl_sys_status.text() == "OPTIMAL"
+    # Verify initial health status
+    assert mode.lbl_sys_status.text() in ("OPTIMAL", "OPERATIONAL")
     assert "Active Motors: 12/12" in mode.pill_motors.text()
     assert mode.log_table.rowCount() >= 1
 

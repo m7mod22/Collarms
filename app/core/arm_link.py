@@ -11,6 +11,7 @@ Architectural Rules:
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import queue
 import random
@@ -61,6 +62,13 @@ class BaseArmLink(ABC):
         self.arm_name = arm_name
         self._listeners: List[ResponseListener] = []
         self._connected = False
+        self._seq_counter: int = 0
+
+    def _next_seq(self) -> int:
+        self._seq_counter = (self._seq_counter + 1) % 100000000
+        if self._seq_counter == 0:
+            self._seq_counter = 1
+        return self._seq_counter
 
     def add_listener(self, listener: ResponseListener) -> None:
         """Register a callback for incoming telemetry and responses."""
@@ -113,13 +121,13 @@ class SerialArmLink(BaseArmLink):
         self.port = port
         self.baudrate = baudrate
         self.timeout_s = timeout_s
-        self._seq_counter: int = 0
         self.current_angles: List[float] = [0.0] * 6
 
         self._serial: Optional[Any] = None
         self._tx_queue: queue.Queue[str] = queue.Queue(maxsize=100)
         self._running = False
         self._io_thread: Optional[threading.Thread] = None
+        self._heartbeat_thread: Optional[threading.Thread] = None
 
     def connect(self) -> bool:
         if self._connected:
@@ -141,6 +149,14 @@ class SerialArmLink(BaseArmLink):
                 daemon=True,
             )
             self._io_thread.start()
+
+            self._heartbeat_thread = threading.Thread(
+                target=self._heartbeat_loop,
+                name=f"SerialHeartbeat-{self.arm_name}",
+                daemon=True,
+            )
+            self._heartbeat_thread.start()
+
             logger.info(f"[{self.arm_name}] Connected on {self.port} at {self.baudrate} baud.")
             return True
         except Exception as exc:
@@ -153,6 +169,8 @@ class SerialArmLink(BaseArmLink):
         self._running = False
         if self._io_thread and self._io_thread.is_alive():
             self._io_thread.join(timeout=1.0)
+        if self._heartbeat_thread and self._heartbeat_thread.is_alive():
+            self._heartbeat_thread.join(timeout=0.5)
 
         if self._serial:
             try:
@@ -164,9 +182,24 @@ class SerialArmLink(BaseArmLink):
         self._connected = False
         logger.info(f"[{self.arm_name}] Disconnected.")
 
+    def _heartbeat_loop(self) -> None:
+        """Periodic 50ms (20Hz) heartbeat keeping Arduino watchdog alive."""
+        while self._running and self._connected:
+            try:
+                self.send(PingCommand(seq=self._next_seq()))
+            except Exception:
+                pass
+            time.sleep(0.05)
+
     def send(self, command: CommandType) -> bool:
         if not self._connected:
             return False
+
+        if hasattr(command, "seq") and getattr(command, "seq") is None:
+            try:
+                command = dataclasses.replace(command, seq=self._next_seq())
+            except Exception:
+                pass
 
         wire_str = encode_command(command)
         try:
@@ -314,6 +347,12 @@ class FakeArmLink(BaseArmLink):
     def send(self, command: CommandType) -> bool:
         if not self._connected:
             return False
+
+        if hasattr(command, "seq") and getattr(command, "seq") is None:
+            try:
+                command = dataclasses.replace(command, seq=self._next_seq())
+            except Exception:
+                pass
 
         with self._lock:
             if isinstance(command, PingCommand):

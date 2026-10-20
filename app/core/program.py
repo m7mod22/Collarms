@@ -21,7 +21,13 @@ from enum import Enum
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from app.core.gate import CommandGate, SafetyState
-from app.core.protocol import GripperCommand, MoveJointsCommand, StopCommand
+from app.core.protocol import (
+    AchievedResponse,
+    FaultResponse,
+    GripperCommand,
+    MoveJointsCommand,
+    StopCommand,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -410,6 +416,26 @@ class ProgramRunner:
         self._cycle_count: int = 0
         self._state_listeners: List[RunnerCallback] = []
         self._highlight_listeners: List[CommandHighlightCallback] = []
+        self._pending_achieved: Dict[str, Tuple[int, threading.Event]] = {}
+
+        # Wire link response listener for hardware ACHIEVED acknowledgements
+        for arm_name, link in self.gate._links.items():
+            link.add_listener(lambda resp, a=arm_name: self._on_arm_response(a, resp))
+
+    def _on_arm_response(self, arm_name: str, resp: Any) -> None:
+        with self._lock:
+            pending = self._pending_achieved.get(arm_name)
+            if not pending:
+                return
+            target_seq, event = pending
+
+            if isinstance(resp, AchievedResponse):
+                if resp.seq == target_seq or resp.seq == 0 or target_seq == 0:
+                    event.set()
+            elif isinstance(resp, FaultResponse):
+                if resp.seq == target_seq or resp.seq == 0:
+                    logger.error(f"[{arm_name}] Motion faulted: {resp.reason}")
+                    event.set()
 
     @property
     def state(self) -> ProgramState:
@@ -554,16 +580,51 @@ class ProgramRunner:
                 if cmd.speed_mode == SpeedMode.CUSTOM
                 else (self.program.global_speed_deg_s if self.program else cmd.speed_deg_s)
             )
-            move_cmd = MoveJointsCommand(joint_angles_deg=cmd.joint_angles_deg, speed_deg_s=speed)
+            # Allocate sequence number
+            link = self.gate._links.get(arm_name)
+            seq = link._next_seq() if link and hasattr(link, "_next_seq") else 1
+            move_cmd = MoveJointsCommand(joint_angles_deg=cmd.joint_angles_deg, speed_deg_s=speed, seq=seq)
+
+            waiter = threading.Event()
+            with self._lock:
+                self._pending_achieved[arm_name] = (seq, waiter)
+
             accepted, reason = self.gate.submit_command(arm_name, move_cmd)
             if not accepted:
                 logger.error(f"[{arm_name}] Move command rejected by gate: {reason}")
+                with self._lock:
+                    self._pending_achieved.pop(arm_name, None)
                 return False
 
-            # Wait for physical or simulated arrival
-            # In live hardware, gate/link telemetry confirms target arrival.
-            time.sleep(0.1)
-            return True
+            # Calculate physical/simulated arrival timeout based on joint distance and speed
+            current_q = getattr(link, "current_angles", [0.0] * 6)
+            max_dist = max((abs(t - c) for t, c in zip(cmd.joint_angles_deg, current_q)), default=0.0)
+            timeout = max(4.0, (max_dist / max(1.0, speed)) + 6.0)
+
+            # Wait for physical/simulated arrival confirmed by Arduino ACHIEVED packet
+            start_t = time.time()
+            achieved = False
+            while (time.time() - start_t) < timeout:
+                if self._stop_requested:
+                    with self._lock:
+                        self._pending_achieved.pop(arm_name, None)
+                    return False
+                self._pause_event.wait()
+                if waiter.wait(timeout=0.05):
+                    achieved = True
+                    break
+                # Backup position check in case of quiet move or dropped packet
+                if link and hasattr(link, "current_angles"):
+                    if all(abs(t - c) <= 0.8 for t, c in zip(cmd.joint_angles_deg, link.current_angles)):
+                        achieved = True
+                        break
+
+            with self._lock:
+                self._pending_achieved.pop(arm_name, None)
+
+            if not achieved and not self._stop_requested:
+                logger.warning(f"[{arm_name}] Move sequence {seq} timed out waiting for Arduino ACHIEVED")
+            return achieved or not self._stop_requested
 
         elif cmd.action_type == CommandActionType.WAIT:
             start_t = time.time()
