@@ -11,6 +11,7 @@
 set -euo pipefail
 
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+LAUNCHER_PATH="$PROJECT_ROOT/packaging/launch_app.sh"
 ICON_PATH="$PROJECT_ROOT/app/ui/resources/Collarms_logo.jpeg"
 if [ ! -f "$ICON_PATH" ]; then
     ICON_PATH="$PROJECT_ROOT/app/ui/resources/icon.png"
@@ -41,13 +42,21 @@ echo "  [+] CLI commands linked: $BIN_DIR/collarms and $BIN_DIR/robotarm -> $LAU
 
 # 4. Install Application Icon into standard hicolor directories
 if [ -s "$ICON_PATH" ]; then
-    cp "$ICON_PATH" "$ICONS_DIR/collarms.png"
-    cp "$ICON_PATH" "$ICONS_DIR/robotarm.png"
-    cp "$ICON_PATH" "$ICONS_DIR/hicolor/128x128/apps/collarms.png"
-    cp "$ICON_PATH" "$ICONS_DIR/hicolor/256x256/apps/collarms.png"
-    cp "$ICON_PATH" "$ICONS_DIR/hicolor/512x512/apps/collarms.png"
+    python3 -c "
+from PIL import Image
+try:
+    img = Image.open('$ICON_PATH')
+    for sz in [128, 256, 512]:
+        d = '$ICONS_DIR/hicolor/' + str(sz) + 'x' + str(sz) + '/apps'
+        img.resize((sz, sz), Image.Resampling.LANCZOS).save(d + '/collarms.png', 'PNG')
+        img.resize((sz, sz), Image.Resampling.LANCZOS).save(d + '/robotarm.png', 'PNG')
+    img.save('$ICONS_DIR/collarms.png', 'PNG')
+    img.save('$ICONS_DIR/robotarm.png', 'PNG')
+except Exception:
+    pass
+" 2>/dev/null || true
     ICON_NAME="collarms"
-    ICON_DESKTOP_PATH="$ICONS_DIR/hicolor/128x128/apps/collarms.png"
+    ICON_DESKTOP_PATH="$ICON_PATH"
     echo "  [+] Application icon installed into hicolor theme."
 else
     ICON_NAME="applications-engineering"
