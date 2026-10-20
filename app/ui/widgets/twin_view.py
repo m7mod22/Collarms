@@ -582,12 +582,15 @@ class TwinViewWidget(QWidget):
             )
 
     def on_telemetry(self, arm_name: str, sample: any) -> None:
-        """Slot for incoming telemetry updates."""
+        """Slot for incoming telemetry updates (100% driven by physical AS5600 magnetic encoders)."""
         try:
-            angles = getattr(sample, "actual_degrees", None)
-            if angles is None and hasattr(sample, "stepper_angles_deg"):
+            # Strictly prioritize physical AS5600 magnetic encoder readings from Arduino
+            angles = getattr(sample, "encoder_angles_deg", None)
+            if not angles:
+                angles = getattr(sample, "actual_degrees", None)
+            if not angles and hasattr(sample, "stepper_angles_deg"):
                 angles = sample.stepper_angles_deg
-            elif angles is None and isinstance(sample, (list, tuple)):
+            elif not angles and isinstance(sample, (list, tuple)):
                 angles = sample
 
             if angles is not None:

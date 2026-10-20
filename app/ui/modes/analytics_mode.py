@@ -377,9 +377,9 @@ class AnalyticsMode(QWidget):
         cards = self.cards_a if arm_name == "arm_a" else self.cards_b
 
         degrees = (
-            getattr(response, "actual_degrees", None)
+            getattr(response, "encoder_angles_deg", None)
+            or getattr(response, "actual_degrees", None)
             or getattr(response, "stepper_angles_deg", None)
-            or getattr(response, "encoder_angles_deg", None)
         )
         currents = getattr(response, "currents_ma", getattr(response, "motor_currents_ma", None))
         temps = getattr(response, "temperatures_c", None)
