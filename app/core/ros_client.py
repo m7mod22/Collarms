@@ -97,7 +97,7 @@ class CollisionCalculator:
         self.kin_a = ArmKinematics(
             ArmKinematicParams(
                 arm_name="arm_a",
-                base_x=-300.0,
+                base_x=-600.0,
                 base_y=0.0,
                 base_z=0.0,
                 base_roll=0.0,
@@ -108,12 +108,12 @@ class CollisionCalculator:
         self.kin_b = ArmKinematics(
             ArmKinematicParams(
                 arm_name="arm_b",
-                base_x=300.0,
+                base_x=600.0,
                 base_y=0.0,
                 base_z=0.0,
                 base_roll=0.0,
                 base_pitch=0.0,
-                base_yaw=0.0,
+                base_yaw=180.0,
             )
         )
 

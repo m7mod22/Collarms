@@ -134,9 +134,9 @@ class ArmKinematicParams:
     def __post_init__(self) -> None:
         if self.base_x == 0.0:
             if self.arm_name == "arm_a":
-                self.base_x = -300.0
+                self.base_x = -600.0
             elif self.arm_name == "arm_b":
-                self.base_x = 300.0
+                self.base_x = 600.0
                 if self.base_yaw == 0.0:
                     self.base_yaw = 180.0
 

@@ -11,7 +11,7 @@
   <joint name="arm_a_base_mount" type="fixed">
     <parent link="world"/>
     <child link="arm_a_base_link"/>
-    <origin rpy="0 0 0.0" xyz="-0.3 0.0 0.0"/>
+    <origin rpy="0 0 0.0" xyz="-0.6 0.0 0.0"/>
   </joint>
   <!-- Base Link -->
   <link name="arm_a_base_link">
@@ -241,7 +241,7 @@
   <joint name="arm_b_base_mount" type="fixed">
     <parent link="world"/>
     <child link="arm_b_base_link"/>
-    <origin rpy="0 0 3.141592653589793" xyz="0.3 0.0 0.0"/>
+    <origin rpy="0 0 3.141592653589793" xyz="0.6 0.0 0.0"/>
   </joint>
   <!-- Base Link -->
   <link name="arm_b_base_link">

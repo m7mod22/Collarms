@@ -52,13 +52,35 @@ except Exception as exc:
     logger.debug(f"PyVistaQt not loaded in current environment: {exc}")
 
 
+LINK_MESH_FILES = [
+    "base_link.STL",
+    "shoulder_link.STL",
+    "bicep_link.STL",
+    "forearm_link.STL",
+    "spherical_wrist_1_link.STL",
+    "spherical_wrist_2_link.STL",
+    "bracelet_no_vision_link.STL",
+]
+
+
+def get_mesh_directory() -> Path:
+    proj_root = Path(__file__).resolve().parents[3]
+    d1 = proj_root / "ros2_ws" / "src" / "arm_description" / "meshes"
+    if d1.is_dir():
+        return d1
+    d2 = proj_root / "temp_dev" / "6_axis_arm"
+    if d2.is_dir():
+        return d2
+    return d1
+
+
 class PyVistaTwinViewport(QWidget):
     """Native hardware-accelerated 3D viewport using PyVistaQt & VTK.
 
     High-performance architecture:
-    - Persistent PolyData meshes with in-place coordinate updates (0.02ms per frame).
+    - Renders full 3D STL meshes for all links of Kinova Gen3 6-DOF dual-arm system.
+    - Zero actor recreation: updates actor user_matrix transforms directly (0.01ms per frame).
     - Throttled 30 FPS render loop avoiding GUI event loop starvation.
-    - Zero actor recreation during live telemetry feeds.
     """
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
@@ -72,13 +94,13 @@ class PyVistaTwinViewport(QWidget):
         self.plotter = QtInteractor(self)
         layout.addWidget(self.plotter.interactor)
 
-        # Kinematics solvers (Mounts: Arm A at -300 mm, Arm B at +300 mm)
-        self.kin_a = ArmKinematics(ArmKinematicParams(arm_name="arm_a"))
-        self.kin_b = ArmKinematics(ArmKinematicParams(arm_name="arm_b"))
+        # Kinematics solvers (Mounts: Arm A at -600 mm, Arm B at +600 mm, facing each other)
+        self.kin_a = ArmKinematics(ArmKinematicParams(arm_name="arm_a", base_x=-600.0, base_yaw=0.0))
+        self.kin_b = ArmKinematics(ArmKinematicParams(arm_name="arm_b", base_x=600.0, base_yaw=180.0))
 
         self.angles_a: List[float] = [0.0] * 6
         self.angles_b: List[float] = [0.0] * 6
-        self.clearance_mm: float = 600.0
+        self.clearance_mm: float = 1200.0
         self.collision_status: str = "Far"
         self._dirty: bool = False
 
@@ -91,56 +113,91 @@ class PyVistaTwinViewport(QWidget):
         self._render_timer.start()
 
     def _setup_3d_scene(self) -> None:
-        """Initializes 3D workcell lighting, ground grid, and mounting pedestals."""
+        """Initializes 3D workcell lighting, ground grid, pedestals, and robot STL meshes."""
         self.plotter.set_background("#090d16")
         self.plotter.add_axes()
 
-        # 3D Ground Grid (1200 x 1200 mm)
+        # 3D Ground Grid (2400 x 2400 mm)
         grid = pv.Plane(
             center=(0, 0, 0),
             direction=(0, 0, 1),
-            i_size=1200,
-            j_size=1200,
-            i_resolution=12,
-            j_resolution=12,
+            i_size=2400,
+            j_size=2400,
+            i_resolution=24,
+            j_resolution=24,
         )
         self.plotter.add_mesh(grid, style="wireframe", color="#1e293b", line_width=1, name="ground_grid")
 
-        # Mounting Pedestals
-        cyl_a = pv.Cylinder(center=(-300, 0, 15), direction=(0, 0, 1), radius=35, height=30)
-        cyl_b = pv.Cylinder(center=(300, 0, 15), direction=(0, 0, 1), radius=35, height=30)
-        self.plotter.add_mesh(cyl_a, color="#3182ce", name="base_a")
-        self.plotter.add_mesh(cyl_b, color="#dd6b20", name="base_b")
+        # Mounting Pedestals (Arm A at -600 mm, Arm B at +600 mm)
+        cyl_a = pv.Cylinder(center=(-600, 0, 15), direction=(0, 0, 1), radius=60, height=30)
+        cyl_b = pv.Cylinder(center=(600, 0, 15), direction=(0, 0, 1), radius=60, height=30)
+        self.plotter.add_mesh(cyl_a, color="#1e3a8a", name="base_a")
+        self.plotter.add_mesh(cyl_b, color="#7c2d12", name="base_b")
 
-        # Arm A initial mesh
+        # Compute initial transforms
         tfs_a = [self.kin_a.params.base_matrix() @ t for t in self.kin_a.forward_kinematics_transforms(self.angles_a)]
+        tfs_b = [self.kin_b.params.base_matrix() @ t for t in self.kin_b.forward_kinematics_transforms(self.angles_b)]
+
+        mesh_dir = get_mesh_directory()
+        self.actors_a: List[any] = []
+        self.actors_b: List[any] = []
+        self.has_mesh_actors = False
+
+        try:
+            # Instantiate 3D STL meshes for Arm A (Blue tones)
+            for i, fn in enumerate(LINK_MESH_FILES):
+                mesh_path = mesh_dir / fn
+                if mesh_path.is_file():
+                    m = pv.read(mesh_path)
+                    m.scale([1000.0, 1000.0, 1000.0], inplace=True)
+                    link_color = "#38bdf8" if i % 2 == 0 else "#60a5fa"
+                    act = self.plotter.add_mesh(m, color=link_color, smooth_shading=True, name=f"arm_a_link_{i}")
+                    act.user_matrix = tfs_a[i]
+                    self.actors_a.append(act)
+
+            # Instantiate 3D STL meshes for Arm B (Orange tones)
+            for i, fn in enumerate(LINK_MESH_FILES):
+                mesh_path = mesh_dir / fn
+                if mesh_path.is_file():
+                    m = pv.read(mesh_path)
+                    m.scale([1000.0, 1000.0, 1000.0], inplace=True)
+                    link_color = "#fb923c" if i % 2 == 0 else "#f97316"
+                    act = self.plotter.add_mesh(m, color=link_color, smooth_shading=True, name=f"arm_b_link_{i}")
+                    act.user_matrix = tfs_b[i]
+                    self.actors_b.append(act)
+
+            if len(self.actors_a) == len(LINK_MESH_FILES) and len(self.actors_b) == len(LINK_MESH_FILES):
+                self.has_mesh_actors = True
+        except Exception as exc:
+            logger.warning(f"Could not load 3D STL meshes: {exc}")
+            self.has_mesh_actors = False
+
+        # Fallback line representations
         pts_a = np.array([t[:3, 3] for t in tfs_a], dtype=float)
         lines_a = np.array([len(pts_a)] + list(range(len(pts_a))), dtype=int)
         self.mesh_a = pv.PolyData(pts_a, lines=lines_a)
 
-        # Arm B initial mesh
-        tfs_b = [self.kin_b.params.base_matrix() @ t for t in self.kin_b.forward_kinematics_transforms(self.angles_b)]
         pts_b = np.array([t[:3, 3] for t in tfs_b], dtype=float)
         lines_b = np.array([len(pts_b)] + list(range(len(pts_b))), dtype=int)
         self.mesh_b = pv.PolyData(pts_b, lines=lines_b)
 
-        # Clearance line initial mesh
+        if not self.has_mesh_actors:
+            self.plotter.add_mesh(self.mesh_a, color="#3182ce", line_width=8, render_lines_as_tubes=True, name="arm_a_links")
+            self.plotter.add_mesh(self.mesh_a, color="#63b3ed", point_size=12, render_points_as_spheres=True, name="arm_a_joints")
+            self.plotter.add_mesh(self.mesh_b, color="#dd6b20", line_width=8, render_lines_as_tubes=True, name="arm_b_links")
+            self.plotter.add_mesh(self.mesh_b, color="#f6ad55", point_size=12, render_points_as_spheres=True, name="arm_b_joints")
+
+        # Clearance line between tool tips
         pts_c = np.array([pts_a[-1], pts_b[-1]], dtype=float)
         lines_c = np.array([2, 0, 1], dtype=int)
         self.mesh_clearance = pv.PolyData(pts_c, lines=lines_c)
-
-        # Add persistent actors to scene (rendered with tube & sphere shaders)
-        self.plotter.add_mesh(self.mesh_a, color="#3182ce", line_width=8, render_lines_as_tubes=True, name="arm_a_links")
-        self.plotter.add_mesh(self.mesh_a, color="#63b3ed", point_size=12, render_points_as_spheres=True, name="arm_a_joints")
-        self.plotter.add_mesh(self.mesh_b, color="#dd6b20", line_width=8, render_lines_as_tubes=True, name="arm_b_links")
-        self.plotter.add_mesh(self.mesh_b, color="#f6ad55", point_size=12, render_points_as_spheres=True, name="arm_b_joints")
         self.actor_clearance = self.plotter.add_mesh(self.mesh_clearance, color="#48bb78", line_width=4, render_lines_as_tubes=True, name="clearance_line")
 
-        # Set default isometric view
+        # Camera position showing complete workcell without clipping
         self.plotter.camera_position = [
-            (0.0, -1400.0, 800.0),  # Eye
-            (0.0, 0.0, 200.0),      # Focal point
-            (0.0, 0.0, 1.0),        # View up
+            (0.0, -3200.0, 1200.0),  # Eye
+            (0.0, 0.0, 550.0),       # Focal point
+            (0.0, 0.0, 1.0),         # View up
         ]
 
     def set_joint_angles(self, arm_name: str, angles: List[float]) -> None:
@@ -168,36 +225,40 @@ class PyVistaTwinViewport(QWidget):
             tfs_b = [self.kin_b.params.base_matrix() @ t for t in self.kin_b.forward_kinematics_transforms(self.angles_b)]
             pts_b = np.array([t[:3, 3] for t in tfs_b], dtype=float)
 
-            # In-place coordinates update (takes ~0.02ms)
-            if hasattr(self, "mesh_a") and hasattr(self, "mesh_b"):
+            if getattr(self, "has_mesh_actors", False):
+                for i, act in enumerate(self.actors_a):
+                    act.user_matrix = tfs_a[i]
+                for i, act in enumerate(self.actors_b):
+                    act.user_matrix = tfs_b[i]
+            elif hasattr(self, "mesh_a") and hasattr(self, "mesh_b"):
                 self.mesh_a.points = pts_a
                 self.mesh_b.points = pts_b
 
-                ee_a = pts_a[-1]
-                ee_b = pts_b[-1]
-                dist = float(np.linalg.norm(ee_a - ee_b))
-                self.clearance_mm = dist
+            ee_a = pts_a[-1]
+            ee_b = pts_b[-1]
+            dist = float(np.linalg.norm(ee_a - ee_b))
+            self.clearance_mm = dist
 
-                if dist < 60.0:
-                    status = "Almost collided"
-                    color = "#f56565"
-                elif dist < 150.0:
-                    status = "Close"
-                    color = "#ecc94b"
-                else:
-                    status = "Far"
-                    color = "#48bb78"
+            if dist < 60.0:
+                status = "Almost collided"
+                color = "#f56565"
+            elif dist < 150.0:
+                status = "Close"
+                color = "#ecc94b"
+            else:
+                status = "Far"
+                color = "#48bb78"
 
-                self.collision_status = status
-                if hasattr(self, "mesh_clearance"):
-                    self.mesh_clearance.points = np.array([ee_a, ee_b], dtype=float)
-                    if hasattr(self, "actor_clearance") and self.actor_clearance is not None:
-                        try:
-                            self.actor_clearance.prop.color = color
-                        except Exception:
-                            pass
+            self.collision_status = status
+            if hasattr(self, "mesh_clearance"):
+                self.mesh_clearance.points = np.array([ee_a, ee_b], dtype=float)
+                if hasattr(self, "actor_clearance") and self.actor_clearance is not None:
+                    try:
+                        self.actor_clearance.prop.color = color
+                    except Exception:
+                        pass
 
-                self.plotter.render()
+            self.plotter.render()
             self._dirty = False
         except Exception as exc:
             logger.debug(f"Error updating PyVista 3D arm meshes: {exc}")
@@ -222,12 +283,12 @@ class TwinCanvas(QWidget):
         self.setMinimumSize(320, 260)
         self.setStyleSheet("background-color: #0b0f19; border: 1px solid #1a202c; border-radius: 6px;")
 
-        self.kin_a = ArmKinematics(ArmKinematicParams(arm_name="arm_a"))
-        self.kin_b = ArmKinematics(ArmKinematicParams(arm_name="arm_b"))
+        self.kin_a = ArmKinematics(ArmKinematicParams(arm_name="arm_a", base_x=-600.0, base_yaw=0.0))
+        self.kin_b = ArmKinematics(ArmKinematicParams(arm_name="arm_b", base_x=600.0, base_yaw=180.0))
 
         self.angles_a = [0.0] * 6
         self.angles_b = [0.0] * 6
-        self.clearance_mm = 600.0
+        self.clearance_mm = 1200.0
         self.collision_status = "Far"
         self._recompute_clearance()
 

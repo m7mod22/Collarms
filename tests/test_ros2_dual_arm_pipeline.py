@@ -56,15 +56,15 @@ class TestUrdfAndKinematicsConsistency:
         content = urdf_path.read_text()
         assert "arm_a_base_mount" in content
         assert "arm_b_base_mount" in content
-        assert "-0.3" in content  # Arm A at -300 mm
-        assert "0.3" in content   # Arm B at +300 mm
+        assert "-0.6" in content  # Arm A at -600 mm
+        assert "0.6" in content   # Arm B at +600 mm
 
     def test_kinematics_link_lengths_and_mounting(self):
         kin_a = ArmKinematics(ArmKinematicParams(arm_name="arm_a"))
         kin_b = ArmKinematics(ArmKinematicParams(arm_name="arm_b"))
 
-        assert kin_a.params.base_x == -300.0
-        assert kin_b.params.base_x == 300.0
+        assert kin_a.params.base_x == -600.0
+        assert kin_b.params.base_x == 600.0
 
         # Reach of Gen3 6-DOF link chain (~1176.6 mm)
         expected_reach_z = kin_a.params.reach_mm
@@ -78,11 +78,11 @@ class TestUrdfAndKinematicsConsistency:
 
         # In workcell frame:
         pose_cell_a = kin_a.forward_kinematics([0.0] * 6, frame="cell")
-        assert math.isclose(pose_cell_a.x, -300.0, abs_tol=1e-2)
+        assert math.isclose(pose_cell_a.x, -600.0, abs_tol=1e-2)
         assert math.isclose(pose_cell_a.z, 1176.625, abs_tol=1e-2)
 
         pose_cell_b = kin_b.forward_kinematics([0.0] * 6, frame="cell")
-        assert math.isclose(pose_cell_b.x, 300.0, abs_tol=1e-2)
+        assert math.isclose(pose_cell_b.x, 600.0, abs_tol=1e-2)
         assert math.isclose(pose_cell_b.z, 1176.625, abs_tol=1e-2)
 
 
@@ -92,7 +92,7 @@ class TestCollisionClearanceAndGateTrip:
     def test_zero_position_clearance(self):
         calc = CollisionCalculator()
         dist = calc.compute_minimum_distance_mm([0.0] * 6, [0.0] * 6)
-        assert dist == 600.0  # Exactly 600 mm apart between arm columns
+        assert dist == 1200.0  # Exactly 1200 mm apart between arm columns
         assert calc.evaluate_safety_state(dist) == SafetyState.SAFE
 
     def test_reaching_collision_trips_gate(self):
@@ -107,9 +107,9 @@ class TestCollisionClearanceAndGateTrip:
 
         try:
             # Arm A pitches forward towards table center (+X)
-            bridge.update_joint_positions("arm_a", [0.0, 60.0, -30.0, 0.0, 0.0, 0.0])
-            # Arm B rotates 180 deg to face Arm A and pitches forward towards Arm A
-            bridge.update_joint_positions("arm_b", [180.0, 60.0, -30.0, 0.0, 0.0, 0.0])
+            bridge.update_joint_positions("arm_a", [0.0, 50.0, -20.0, 0.0, 0.0, 0.0])
+            # Arm B faces Arm A (yaw=180) and pitches forward towards table center (-X)
+            bridge.update_joint_positions("arm_b", [0.0, 50.0, -20.0, 0.0, 0.0, 0.0])
 
             state, dist = bridge.step_evaluation()
             assert dist < 30.0

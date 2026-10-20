@@ -259,10 +259,10 @@
   <!-- ============================================================================== -->
   <link name="world"/>
 
-  <!-- Arm A: Mounted at X = -0.3m (-300mm), facing forwards (yaw=0) -->
-  <xacro:gen3_6dof_arm prefix="arm_a" x="-0.3" y="0.0" z="0.0" yaw="0.0" color_rgba="0.75 0.75 0.8 1.0" />
+  <!-- Arm A: Mounted at X = -0.6m (-600mm), facing center (+X, yaw=0) -->
+  <xacro:gen3_6dof_arm prefix="arm_a" x="-0.6" y="0.0" z="0.0" yaw="0.0" color_rgba="0.75 0.75 0.8 1.0" />
 
-  <!-- Arm B: Mounted at X = +0.3m (+300mm), facing Arm A (yaw=3.14159) or forwards -->
-  <xacro:gen3_6dof_arm prefix="arm_b" x="0.3" y="0.0" z="0.0" yaw="3.141592653589793" color_rgba="0.8 0.75 0.7 1.0" />
+  <!-- Arm B: Mounted at X = +0.6m (+600mm), facing center (-X, yaw=pi) -->
+  <xacro:gen3_6dof_arm prefix="arm_b" x="0.6" y="0.0" z="0.0" yaw="3.141592653589793" color_rgba="0.8 0.75 0.7 1.0" />
 
 </robot>
