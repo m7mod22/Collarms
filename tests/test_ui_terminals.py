@@ -46,3 +46,28 @@ def test_quad_terminal_structure(terminal_setup):
     panel.filter_checks_a["ENC"].setChecked(False)  # hide ENC
     panel.btn_unhide_a.click()
     assert panel.filter_checks_a["ENC"].isChecked()  # unhide all restores it
+
+
+def test_terminal_safety_filter(terminal_setup):
+    panel, gate = terminal_setup
+    assert "SAFETY" in panel.filter_checks_a
+
+    # Uncheck SAFETY filter
+    panel.filter_checks_a["SAFETY"].setChecked(False)
+
+    # Ingest a STATUS line and an ENC line via _on_stream_msg
+    panel._on_stream_msg("STATUS", "[ARM_A] STATUS IDLE 0 Ready")
+    panel._on_stream_msg("ENC", "[ARM_A] POS 1 0.0 0.0 0.0 0.0 0.0 0.0")
+    panel._flush_batch_queues()
+
+    # The STATUS line must be filtered because SAFETY filter is unchecked
+    text = panel.term_bottom_a.editor.toPlainText()
+    assert "[STATUS]" not in text
+    assert "[ENC]" in text
+
+    # Re-enable SAFETY filter and unhide
+    panel.btn_unhide_a.click()
+    panel._on_stream_msg("STATUS", "[ARM_A] STATUS IDLE 0 Ready")
+    panel._flush_batch_queues()
+    text_after = panel.term_bottom_a.editor.toPlainText()
+    assert "[STATUS]" in text_after

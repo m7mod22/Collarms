@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional
 
 import numpy as np
@@ -28,6 +29,7 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPushButton,
     QScrollArea,
     QSplitter,
@@ -54,6 +56,17 @@ logger = logging.getLogger(__name__)
 # Configure pyqtgraph styling
 pg.setConfigOption("background", "#121318")
 pg.setConfigOption("foreground", "#a0aec0")
+
+TIMELINE_X_SPECS: Dict[str, Dict[str, Any]] = {
+    "Last minute": {"divisor": 1.0, "x_min": -60.0, "label": "Time relative to now (s)"},
+    "Last 10 minutes": {"divisor": 60.0, "x_min": -10.0, "label": "Time relative to now (min)"},
+    "Last hour": {"divisor": 60.0, "x_min": -60.0, "label": "Time relative to now (min)"},
+    "Last day": {"divisor": 3600.0, "x_min": -24.0, "label": "Time relative to now (hours)"},
+    "Last week": {"divisor": 86400.0, "x_min": -7.0, "label": "Time relative to now (days)"},
+    "Last month": {"divisor": 86400.0, "x_min": -30.0, "label": "Time relative to now (days)"},
+    "Last 3 months": {"divisor": 86400.0, "x_min": -90.0, "label": "Time relative to now (days)"},
+    "Last 6 months": {"divisor": 86400.0, "x_min": -180.0, "label": "Time relative to now (days)"},
+}
 
 
 class MotorCardWidget(QFrame):
@@ -204,6 +217,8 @@ class MonitorMode(QWidget):
         }
 
         self._last_db_query_time: float = 0.0
+        self._last_queried_timeline: Optional[str] = None
+        self._last_queried_info_type: Optional[str] = None
 
         # Seed initial realistic baseline data so UI starts with immediate numbers and 60-second curves
         self._seed_initial_telemetry()
@@ -258,7 +273,7 @@ class MonitorMode(QWidget):
         self.y_lim_power_motor = (float(pwr_cfg.get("min_w", 0.0)), max_motor_w)
         self.y_lim_power_total = (
             float(pwr_cfg.get("min_w", 0.0)),
-            float(pwr_cfg.get("max_total_w", 120.0)),
+            float(pwr_cfg.get("max_total_w", 240.0)),
         )
 
         # Time windows (in seconds)
@@ -275,55 +290,49 @@ class MonitorMode(QWidget):
         }
 
     def _seed_initial_telemetry(self) -> None:
-        """Seed realistic initial NEMA 17 baseline samples at 12V spanning the last 60 seconds."""
-        baselines_a = [
-            (620.0, 36.5),   # J1: Turntable
-            (1180.0, 47.5),  # J2: Shoulder
-            (890.0, 41.0),   # J3: Elbow
-            (540.0, 33.5),   # J4: Wrist 1
-            (490.0, 31.8),   # J5: Wrist 2
-            (410.0, 28.5),   # J6: Wrist 3
-        ]
-        baselines_b = [
-            (645.0, 37.2),
-            (1210.0, 48.2),
-            (915.0, 41.8),
-            (555.0, 34.0),
-            (505.0, 32.2),
-            (425.0, 29.0),
-        ]
-
+        """Initialize 60-second rolling history buffer from recent DB records or clean 0.0 baseline."""
         now = time.time()
-        for step in range(60):
-            t_stamp = now - (60 - step) * 1.0
+        start_t = now - 60.0
 
-            pwr_sum_a = 0.0
-            for j_id, (curr_base, temp_base) in enumerate(baselines_a, start=1):
-                c = curr_base + np.random.uniform(-4.0, 4.0)
-                t = temp_base + np.random.uniform(-0.25, 0.25)
-                curr_a = c / 1000.0
-                pwr = curr_a * self.voltage_v
-                pwr_sum_a += pwr
-                self._history["arm_a"][j_id]["current"].append((t_stamp, curr_a))
-                self._history["arm_a"][j_id]["temperature"].append((t_stamp, t))
-                self._history["arm_a"][j_id]["power"].append((t_stamp, pwr))
-                if step == 59:
-                    self.manager.record_telemetry("arm_a", j_id, 0.0, 0.0, c, self.voltage_v, t)
-            self._history["arm_a"]["total_power"].append((t_stamp, pwr_sum_a))
+        # Attempt to load genuine recent samples from database (if app was running within last 60s)
+        has_recent = False
+        try:
+            with self.db._lock, self.db._get_connection() as conn:
+                row = conn.execute(
+                    "SELECT MAX(timestamp) FROM telemetry_raw WHERE timestamp >= ?",
+                    (start_t,),
+                ).fetchone()
+                if row and row[0] is not None:
+                    has_recent = True
+        except Exception:
+            has_recent = False
 
-            pwr_sum_b = 0.0
-            for j_id, (curr_base, temp_base) in enumerate(baselines_b, start=1):
-                c = curr_base + np.random.uniform(-4.0, 4.0)
-                t = temp_base + np.random.uniform(-0.25, 0.25)
-                curr_a = c / 1000.0
-                pwr = curr_a * self.voltage_v
-                pwr_sum_b += pwr
-                self._history["arm_b"][j_id]["current"].append((t_stamp, curr_a))
-                self._history["arm_b"][j_id]["temperature"].append((t_stamp, t))
-                self._history["arm_b"][j_id]["power"].append((t_stamp, pwr))
-                if step == 59:
-                    self.manager.record_telemetry("arm_b", j_id, 0.0, 0.0, c, self.voltage_v, t)
-            self._history["arm_b"]["total_power"].append((t_stamp, pwr_sum_b))
+        if has_recent:
+            for arm_name in ("arm_a", "arm_b"):
+                for j_id in range(1, 7):
+                    x_c, y_c = self.db.query_history_timeline(arm_name, start_t, now, joint_id=j_id, metric="current", max_points=60)
+                    _, y_t = self.db.query_history_timeline(arm_name, start_t, now, joint_id=j_id, metric="temperature", max_points=60)
+                    _, y_p = self.db.query_history_timeline(arm_name, start_t, now, joint_id=j_id, metric="power", max_points=60)
+                    for x, c, t, p in zip(x_c, y_c, y_t, y_p):
+                        t_stamp = now + x
+                        self._history[arm_name][j_id]["current"].append((t_stamp, c))
+                        self._history[arm_name][j_id]["temperature"].append((t_stamp, t))
+                        self._history[arm_name][j_id]["power"].append((t_stamp, p))
+
+                _, y_pwr = self.db.query_history_timeline(arm_name, start_t, now, joint_id=None, metric="power", max_points=60)
+                if x_c:
+                    for x, p in zip(x_c, y_pwr):
+                        self._history[arm_name]["total_power"].append((now + x, p))
+        else:
+            # Clean baseline: robot is idle (0.0 A current, 0.0 W power, 25.0 °C ambient temp)
+            for step in range(60):
+                t_stamp = now - (60 - step) * 1.0
+                for arm_name in ("arm_a", "arm_b"):
+                    for j_id in range(1, 7):
+                        self._history[arm_name][j_id]["current"].append((t_stamp, 0.0))
+                        self._history[arm_name][j_id]["temperature"].append((t_stamp, 25.0))
+                        self._history[arm_name][j_id]["power"].append((t_stamp, 0.0))
+                    self._history[arm_name]["total_power"].append((t_stamp, 0.0))
 
     # --------------------------------------------------------------------------
     # Sub-tab 1: Monitoring Numbers (Section 1.1)
@@ -417,12 +426,39 @@ class MonitorMode(QWidget):
         self.combo_timeline.currentIndexChanged.connect(self._on_controls_changed)
         ctrl_bar.addWidget(self.combo_timeline)
 
+        ctrl_bar.addSpacing(16)
+
+        # Recording Toggle Button
+        self.btn_toggle_recording = QPushButton("⏸ Pause Recording")
+        self.btn_toggle_recording.setToolTip("Pause or resume recording telemetry data to history database")
+        self.btn_toggle_recording.setStyleSheet(
+            "QPushButton { background-color: #2b6cb0; color: #ebf8ff; border: 1px solid #3182ce; "
+            "border-radius: 4px; padding: 4px 12px; font-weight: 700; font-size: 11px; } "
+            "QPushButton:hover { background-color: #3182ce; }"
+        )
+        self.btn_toggle_recording.clicked.connect(self._on_toggle_recording_clicked)
+        ctrl_bar.addWidget(self.btn_toggle_recording)
+
+        ctrl_bar.addSpacing(8)
+
+        # Clear History Database Button
+        self.btn_clear_history = QPushButton("🗑 Clear History")
+        self.btn_clear_history.setToolTip("Permanently delete all stored telemetry records and reset graph history")
+        self.btn_clear_history.setStyleSheet(
+            "QPushButton { background-color: #742a2a; color: #fff5f5; border: 1px solid #9b2c2c; "
+            "border-radius: 4px; padding: 4px 12px; font-weight: 700; font-size: 11px; } "
+            "QPushButton:hover { background-color: #9b2c2c; }"
+        )
+        self.btn_clear_history.clicked.connect(self._on_clear_history_clicked)
+        ctrl_bar.addWidget(self.btn_clear_history)
+
         ctrl_bar.addStretch()
         page_layout.addLayout(ctrl_bar)
 
         # Scrollable area for 14 plots (6 motors + 1 total power per arm)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.viewport().setAttribute(Qt.WA_OpaquePaintEvent)
         content = QWidget()
         content_layout = QHBoxLayout(content)
         content_layout.setSpacing(8)
@@ -453,7 +489,7 @@ class MonitorMode(QWidget):
         # Total power plot A
         col_a.addWidget(QLabel("<b>Arm A Total Power</b>"))
         self.total_power_plot_a = pg.PlotWidget(title="Arm A Total Power (W)")
-        self.total_power_plot_a.setMinimumHeight(140)
+        self.total_power_plot_a.setMinimumHeight(220)
         self._configure_plot_widget(self.total_power_plot_a)
         self.curve_total_a = self.total_power_plot_a.plot(pen=pg.mkPen(color="#63b3ed", width=2))
         col_a.addWidget(self.total_power_plot_a)
@@ -476,7 +512,7 @@ class MonitorMode(QWidget):
         # Total power plot B
         col_b.addWidget(QLabel("<b>Arm B Total Power</b>"))
         self.total_power_plot_b = pg.PlotWidget(title="Arm B Total Power (W)")
-        self.total_power_plot_b.setMinimumHeight(140)
+        self.total_power_plot_b.setMinimumHeight(220)
         self._configure_plot_widget(self.total_power_plot_b)
         self.curve_total_b = self.total_power_plot_b.plot(pen=pg.mkPen(color="#f6ad55", width=2))
         col_b.addWidget(self.total_power_plot_b)
@@ -496,6 +532,9 @@ class MonitorMode(QWidget):
         pw.enableAutoRange(enable=False)
         pw.setMouseEnabled(x=False, y=False)
         pw.setMenuEnabled(False)
+        pw.setAntialiasing(False)
+        pw.setClipToView(True)
+        pw.setDownsampling(auto=True, mode="peak")
 
     @Slot()
     def _on_controls_changed(self) -> None:
@@ -504,20 +543,83 @@ class MonitorMode(QWidget):
         self._last_db_query_time = 0.0
         self._update_graph_curves()
 
+    @Slot()
+    def _on_toggle_recording_clicked(self) -> None:
+        """Toggles telemetry history recording state."""
+        currently_enabled = self.manager.recording_enabled
+        new_state = not currently_enabled
+        self.manager.set_recording_enabled(new_state)
+
+        if new_state:
+            self.btn_toggle_recording.setText("⏸ Pause Recording")
+            self.btn_toggle_recording.setStyleSheet(
+                "QPushButton { background-color: #2b6cb0; color: #ebf8ff; border: 1px solid #3182ce; "
+                "border-radius: 4px; padding: 4px 12px; font-weight: 700; font-size: 11px; } "
+                "QPushButton:hover { background-color: #3182ce; }"
+            )
+        else:
+            self.btn_toggle_recording.setText("▶ Resume Recording")
+            self.btn_toggle_recording.setStyleSheet(
+                "QPushButton { background-color: #744210; color: #feebc8; border: 1px solid #975a16; "
+                "border-radius: 4px; padding: 4px 12px; font-weight: 700; font-size: 11px; } "
+                "QPushButton:hover { background-color: #975a16; }"
+            )
+
+    @Slot()
+    def _on_clear_history_clicked(self) -> None:
+        """Confirms and permanently clears all stored telemetry database history."""
+        reply = QMessageBox.question(
+            self,
+            "Reset Telemetry Database",
+            "Are you sure you want to permanently delete all stored telemetry data?\n\n"
+            "This will clear the database, erase uncommitted history, and reset all graphs to zero.",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if reply == QMessageBox.Yes:
+            self.manager.clear_history()
+            # Reset in-memory 60s ring buffer to zero baseline
+            now = time.time()
+            for arm_name in ("arm_a", "arm_b"):
+                for j_id in range(1, 7):
+                    self._history[arm_name][j_id]["current"].clear()
+                    self._history[arm_name][j_id]["temperature"].clear()
+                    self._history[arm_name][j_id]["power"].clear()
+                    for step in range(60):
+                        t_stamp = now - (60 - step) * 1.0
+                        self._history[arm_name][j_id]["current"].append((t_stamp, 0.0))
+                        self._history[arm_name][j_id]["temperature"].append((t_stamp, 25.0))
+                        self._history[arm_name][j_id]["power"].append((t_stamp, 0.0))
+                self._history[arm_name]["total_power"].clear()
+                for step in range(60):
+                    self._history[arm_name]["total_power"].append((now - (60 - step) * 1.0, 0.0))
+
+            self._last_db_query_time = 0.0
+            # Clear all curves immediately
+            for curve in self.curves_a + self.curves_b + [self.curve_total_a, self.curve_total_b]:
+                curve.setData([], [])
+
+            # Re-render current timeline
+            self._update_graph_curves()
+
     def _apply_axes_limits(self) -> None:
         """Sets fixed Y and X axis limits from YAML configuration to prevent auto-zooming."""
         timeline = self.combo_timeline.currentText()
         info_type = self.combo_info_type.currentText().lower()
 
         if timeline == "Last program cycle":
-            for pw in self.plots_a + self.plots_b:
+            for pw in self.plots_a + self.plots_b + [self.total_power_plot_a, self.total_power_plot_b]:
                 pw.setXRange(0.0, 100.0, padding=0.0)
                 pw.setLabel("bottom", "Cycle Progress (%)")
+            for pw in (self.total_power_plot_a, self.total_power_plot_b):
+                pw.setYRange(self.y_lim_power_total[0], self.y_lim_power_total[1], padding=0.0)
+                pw.setLabel("left", "Total Power (W)")
             return
 
-        window_s = self.time_windows_s.get(timeline, 60.0)
-        x_min = -window_s
+        spec = TIMELINE_X_SPECS.get(timeline, {"divisor": 1.0, "x_min": -60.0, "label": "Time relative to now (s)"})
+        x_min = spec["x_min"]
         x_max = 0.0
+        bottom_label = spec["label"]
 
         if info_type == "ampere":
             y_min, y_max = self.y_lim_current
@@ -533,16 +635,16 @@ class MonitorMode(QWidget):
         for pw in self.plots_a + self.plots_b:
             pw.setXRange(x_min, x_max, padding=0.0)
             pw.setYRange(y_min, y_max, padding=0.0)
-            pw.setLabel("bottom", "Time relative to now (s)")
+            pw.setLabel("bottom", bottom_label)
             pw.setLabel("left", y_label)
 
-        # Set total power plots limits
-        tp_min, tp_max = self.y_lim_power_total if info_type == "power" else (y_min, y_max)
+        # Set total power plots limits: ALWAYS 0 to 240 W and Total Power (W)
+        tp_min, tp_max = self.y_lim_power_total
         for pw in (self.total_power_plot_a, self.total_power_plot_b):
             pw.setXRange(x_min, x_max, padding=0.0)
             pw.setYRange(tp_min, tp_max, padding=0.0)
-            pw.setLabel("bottom", "Time relative to now (s)")
-            pw.setLabel("left", "Total Power (W)" if info_type == "power" else y_label)
+            pw.setLabel("bottom", bottom_label)
+            pw.setLabel("left", "Total Power (W)")
 
     def on_telemetry(self, arm_name: str, response: any) -> None:
         """Slot for incoming telemetry updates from hardware or simulator."""
@@ -582,9 +684,6 @@ class MonitorMode(QWidget):
             angles = response.encoder_angles_deg or response.stepper_angles_deg
             if angles:
                 self.current_angles[arm_name] = list(angles[:6])
-
-        if self.isVisible():
-            self._refresh_live_data()
 
     @Slot()
     def _refresh_live_data(self) -> None:
@@ -648,7 +747,8 @@ class MonitorMode(QWidget):
                     x_vals = [t - now for t, v in pts]
                     y_vals = [v for t, v in pts]
                     curve.setData(x_vals, y_vals)
-                    self.plots_a[i].setTitle(f"Arm A — {joint_names[i]}: {y_vals[-1]:.2f} {unit}")
+                else:
+                    curve.setData([], [])
 
             for i, curve in enumerate(self.curves_b):
                 joint_id = i + 1
@@ -657,56 +757,79 @@ class MonitorMode(QWidget):
                     x_vals = [t - now for t, v in pts]
                     y_vals = [v for t, v in pts]
                     curve.setData(x_vals, y_vals)
-                    self.plots_b[i].setTitle(f"Arm B — {joint_names[i]}: {y_vals[-1]:.2f} {unit}")
+                else:
+                    curve.setData([], [])
 
             pwr_a = list(self._history["arm_a"]["total_power"])
             if pwr_a:
                 x_vals = [t - now for t, v in pwr_a]
                 y_vals = [v for t, v in pwr_a]
                 self.curve_total_a.setData(x_vals, y_vals)
-                self.total_power_plot_a.setTitle(f"Arm A Total Power: {y_vals[-1]:.1f} W")
+            else:
+                self.curve_total_a.setData([], [])
 
             pwr_b = list(self._history["arm_b"]["total_power"])
             if pwr_b:
                 x_vals = [t - now for t, v in pwr_b]
                 y_vals = [v for t, v in pwr_b]
                 self.curve_total_b.setData(x_vals, y_vals)
-                self.total_power_plot_b.setTitle(f"Arm B Total Power: {y_vals[-1]:.1f} W")
+            else:
+                self.curve_total_b.setData([], [])
 
         else:
             # Historical timeline queries from SQLite history.db (e.g. Last week, Last day, etc.)
-            # Throttle queries to avoid excessive DB reads on timer ticks
-            if now - self._last_db_query_time < 1.5:
+            # Query once upon timeline/metric change, and thereafter once per flush interval (300s)
+            flush_interval = getattr(self.manager, "flush_interval_seconds", 300.0)
+            is_new_selection = (
+                timeline != getattr(self, "_last_queried_timeline", None) or
+                info_type != getattr(self, "_last_queried_info_type", None)
+            )
+
+            if not is_new_selection and (now - self._last_db_query_time < flush_interval):
                 return
+
             self._last_db_query_time = now
+            self._last_queried_timeline = timeline
+            self._last_queried_info_type = info_type
 
             window_s = self.time_windows_s.get(timeline, 600.0)
             start_t = now - window_s
 
+            spec = TIMELINE_X_SPECS.get(timeline, {"divisor": 1.0})
+            divisor = spec["divisor"]
+
             for i, curve in enumerate(self.curves_a):
                 joint_id = i + 1
-                x_vals, y_vals = self.db.query_history_timeline("arm_a", start_t, now, joint_id=joint_id, metric=key)
+                x_vals, y_vals = self.manager.query_timeline("arm_a", start_t, now, joint_id=joint_id, metric=key)
                 if x_vals:
-                    curve.setData(x_vals, y_vals)
-                    self.plots_a[i].setTitle(f"Arm A — {joint_names[i]}: {y_vals[-1]:.2f} {unit} ({timeline})")
+                    scaled_x = [x / divisor for x in x_vals]
+                    curve.setData(scaled_x, y_vals)
+                else:
+                    curve.setData([], [])
 
             for i, curve in enumerate(self.curves_b):
                 joint_id = i + 1
-                x_vals, y_vals = self.db.query_history_timeline("arm_b", start_t, now, joint_id=joint_id, metric=key)
+                x_vals, y_vals = self.manager.query_timeline("arm_b", start_t, now, joint_id=joint_id, metric=key)
                 if x_vals:
-                    curve.setData(x_vals, y_vals)
-                    self.plots_b[i].setTitle(f"Arm B — {joint_names[i]}: {y_vals[-1]:.2f} {unit} ({timeline})")
+                    scaled_x = [x / divisor for x in x_vals]
+                    curve.setData(scaled_x, y_vals)
+                else:
+                    curve.setData([], [])
 
-            # Total Power queries
-            x_a, y_a = self.db.query_history_timeline("arm_a", start_t, now, joint_id=None, metric="power")
+            # Total Power queries (always scaled to divisor)
+            x_a, y_a = self.manager.query_timeline("arm_a", start_t, now, joint_id=None, metric="power")
             if x_a:
-                self.curve_total_a.setData(x_a, y_a)
-                self.total_power_plot_a.setTitle(f"Arm A Total Power: {y_a[-1]:.1f} W ({timeline})")
+                scaled_x_a = [x / divisor for x in x_a]
+                self.curve_total_a.setData(scaled_x_a, y_a)
+            else:
+                self.curve_total_a.setData([], [])
 
-            x_b, y_b = self.db.query_history_timeline("arm_b", start_t, now, joint_id=None, metric="power")
+            x_b, y_b = self.manager.query_timeline("arm_b", start_t, now, joint_id=None, metric="power")
             if x_b:
-                self.curve_total_b.setData(x_b, y_b)
-                self.total_power_plot_b.setTitle(f"Arm B Total Power: {y_b[-1]:.1f} W ({timeline})")
+                scaled_x_b = [x / divisor for x in x_b]
+                self.curve_total_b.setData(scaled_x_b, y_b)
+            else:
+                self.curve_total_b.setData([], [])
 
     def _render_cycle_overlay(self, metric: str) -> None:
         """Render 3 overlaid cycles: Current (full), Prev (medium), Cycle -2 (dim)."""
@@ -730,4 +853,17 @@ class MonitorMode(QWidget):
                         x_vals = [s.progress_pct for s in samples]
                         pen = pg.mkPen(color=(72, 187, 120, alphas[c_idx]), width=2 if c_idx == 0 else 1)
                         pw.plot(x_vals, y_vals, pen=pen)
+
+        # Overlays for Total Power plots
+        for arm_name, pw_tp in [("arm_a", self.total_power_plot_a), ("arm_b", self.total_power_plot_b)]:
+            pw_tp.clear()
+            overlays = self.db.get_cycle_overlay(arm_name, joint_id=None, max_cycles=3)
+            for c_idx, overlay in enumerate(overlays[:3]):
+                samples = overlay.samples
+                if samples:
+                    y_vals = [(abs(s.current_ma) / 1000.0) * self.voltage_v for s in samples]
+                    x_vals = [s.progress_pct for s in samples]
+                    color = (99, 179, 237, alphas[c_idx]) if arm_name == "arm_a" else (246, 173, 85, alphas[c_idx])
+                    pen = pg.mkPen(color=color, width=2 if c_idx == 0 else 1)
+                    pw_tp.plot(x_vals, y_vals, pen=pen)
 

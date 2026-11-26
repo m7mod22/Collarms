@@ -106,9 +106,9 @@ class PyVistaTwinViewport(QWidget):
 
         self._setup_3d_scene()
 
-        # Dedicated 30 FPS render timer (33ms) to throttle VTK renders
+        # Dedicated 60 FPS render timer (16ms) for silky-smooth 3D twin visualization
         self._render_timer = QTimer(self)
-        self._render_timer.setInterval(33)
+        self._render_timer.setInterval(16)
         self._render_timer.timeout.connect(self._on_render_tick)
         self._render_timer.start()
 
@@ -209,8 +209,8 @@ class PyVistaTwinViewport(QWidget):
         self._dirty = True
 
     def _on_render_tick(self) -> None:
-        """Periodic 30 FPS tick updating in-place PolyData coordinates if dirty."""
-        if not self._dirty:
+        """Periodic 30 FPS tick updating in-place PolyData coordinates if dirty and visible."""
+        if not self._dirty or not self.isVisible():
             return
         self._update_arm_meshes()
 
@@ -253,13 +253,22 @@ class PyVistaTwinViewport(QWidget):
             if hasattr(self, "mesh_clearance"):
                 self.mesh_clearance.points = np.array([ee_a, ee_b], dtype=float)
                 if hasattr(self, "actor_clearance") and self.actor_clearance is not None:
-                    try:
-                        self.actor_clearance.prop.color = color
-                    except Exception:
-                        pass
+                    if getattr(self, "_last_clearance_color", None) != color:
+                        try:
+                            self.actor_clearance.prop.color = color
+                            self._last_clearance_color = color
+                        except Exception:
+                            pass
 
             self.plotter.render()
             self._dirty = False
+
+            # Update parent TwinViewWidget coordinates text in sync with 60 FPS render
+            parent_w = self.parent()
+            while parent_w and not isinstance(parent_w, TwinViewWidget):
+                parent_w = parent_w.parent()
+            if parent_w and isinstance(parent_w, TwinViewWidget):
+                parent_w.update_ee_readouts(ee_a, ee_b)
         except Exception as exc:
             logger.debug(f"Error updating PyVista 3D arm meshes: {exc}")
 
@@ -297,8 +306,9 @@ class TwinCanvas(QWidget):
             self.angles_a = list(angles[:6])
         else:
             self.angles_b = list(angles[:6])
-        self._recompute_clearance()
-        self.update()
+        if self.isVisible():
+            self._recompute_clearance()
+            self.update()
 
     def _recompute_clearance(self) -> None:
         try:
@@ -490,29 +500,29 @@ class TwinViewWidget(QWidget):
 
         header.addStretch()
 
-        # View Mode Switcher
+        # View Mode Switcher (retained for backward compatibility, hidden from header)
         self.btn_view_3d = QPushButton("3D View")
         self.btn_view_3d.setStyleSheet(
             "padding: 3px 8px; font-size: 11px; background-color: #2b6cb0; font-weight: 700; border-radius: 3px;"
         )
         self.btn_view_3d.clicked.connect(lambda: self._set_view_mode("3d"))
-        header.addWidget(self.btn_view_3d)
+        self.btn_view_3d.hide()
 
         self.btn_view_2d = QPushButton("2D Blueprint")
         self.btn_view_2d.setStyleSheet(
             "padding: 3px 8px; font-size: 11px; background-color: #2d3748; border-radius: 3px;"
         )
         self.btn_view_2d.clicked.connect(lambda: self._set_view_mode("2d"))
-        header.addWidget(self.btn_view_2d)
+        self.btn_view_2d.hide()
 
-        # External RViz Companion Launcher Button
+        # External RViz Companion Launcher Button (retained for headless management, removed from 3D viewport header)
         self.btn_ext_rviz = QPushButton("Launch External RViz2")
         self.btn_ext_rviz.setToolTip("Open full standalone RViz2 desktop window with MoveIt planning panels")
         self.btn_ext_rviz.setStyleSheet(
             "padding: 3px 8px; font-size: 11px; background-color: #2d3748; color: #cbd5e0; border-radius: 3px;"
         )
         self.btn_ext_rviz.clicked.connect(self._toggle_external_rviz)
-        header.addWidget(self.btn_ext_rviz)
+        self.btn_ext_rviz.hide()
 
         # Workspace Launch/Stop Action Button
         self.btn_rviz = QPushButton("Start ROS 2 Workspace")
@@ -581,6 +591,15 @@ class TwinViewWidget(QWidget):
                 "padding: 3px 8px; font-size: 11px; background-color: #2b6cb0; font-weight: 700; border-radius: 3px;"
             )
 
+    def update_ee_readouts(self, ee_a: np.ndarray, ee_b: np.ndarray) -> None:
+        """Updates EE position badges smoothly from already computed 60 FPS viewport coordinates."""
+        txt_a = f"Arm A EE: X: {ee_a[0]:+.1f}  Y: {ee_a[1]:+.1f}  Z: {ee_a[2]:+.1f} mm"
+        txt_b = f"Arm B EE: X: {ee_b[0]:+.1f}  Y: {ee_b[1]:+.1f}  Z: {ee_b[2]:+.1f} mm"
+        if self.lbl_pose_a.text() != txt_a:
+            self.lbl_pose_a.setText(txt_a)
+        if self.lbl_pose_b.text() != txt_b:
+            self.lbl_pose_b.setText(txt_b)
+
     def on_telemetry(self, arm_name: str, sample: any) -> None:
         """Slot for incoming telemetry updates (100% driven by physical AS5600 magnetic encoders)."""
         try:
@@ -597,21 +616,20 @@ class TwinViewWidget(QWidget):
                 self.viewport_3d.set_joint_angles(arm_name, list(angles))
                 if self.stack.currentIndex() == 1:
                     self.canvas_2d.set_joint_angles(arm_name, list(angles))
+                    # In 2D blueprint mode, update coordinates text
+                    kin = self.canvas_2d.kin_a if arm_name == "arm_a" else self.canvas_2d.kin_b
+                    deg = self.canvas_2d.angles_a if arm_name == "arm_a" else self.canvas_2d.angles_b
+                    pose = kin.forward_kinematics(deg, frame="cell")
+                    txt = f"{'Arm A' if arm_name == 'arm_a' else 'Arm B'} EE: X: {pose.x:+.1f}  Y: {pose.y:+.1f}  Z: {pose.z:+.1f} mm"
+                    if arm_name == "arm_a":
+                        self.lbl_pose_a.setText(txt)
+                    else:
+                        self.lbl_pose_b.setText(txt)
                 else:
                     if arm_name == "arm_a":
                         self.canvas_2d.angles_a = list(angles[:6])
                     else:
                         self.canvas_2d.angles_b = list(angles[:6])
-
-            # Update coordinates text with forward kinematics in workcell frame
-            kin = self.canvas_2d.kin_a if arm_name == "arm_a" else self.canvas_2d.kin_b
-            deg = self.canvas_2d.angles_a if arm_name == "arm_a" else self.canvas_2d.angles_b
-            pose = kin.forward_kinematics(deg, frame="cell")
-            txt = f"{'Arm A' if arm_name == 'arm_a' else 'Arm B'} EE: X: {pose.x:+.1f}  Y: {pose.y:+.1f}  Z: {pose.z:+.1f} mm"
-            if arm_name == "arm_a":
-                self.lbl_pose_a.setText(txt)
-            else:
-                self.lbl_pose_b.setText(txt)
         except Exception as exc:
             logger.debug(f"Telemetry parse error in twin view: {exc}")
 
@@ -663,6 +681,9 @@ class TwinViewWidget(QWidget):
 
     def _start_workspace(self) -> None:
         """Launches the complete ROS 2 workspace (MoveIt + Collision Monitor + Publisher)."""
+        if self._rviz_process is not None and self._rviz_process.poll() is None:
+            return
+
         project_root = Path(__file__).resolve().parents[3]
         launch_script = project_root / "scripts" / "launch_workspace.sh"
         if not launch_script.is_file():
@@ -731,3 +752,17 @@ class TwinViewWidget(QWidget):
             logger.info("External RViz2 window launched cleanly as standalone process.")
         except Exception as exc:
             logger.error(f"Failed to launch external RViz2: {exc}")
+
+    def closeEvent(self, event) -> None:
+        """Stops poll timer and terminates ROS 2 workspace processes on widget close."""
+        if hasattr(self, "_poll_timer") and self._poll_timer is not None:
+            self._poll_timer.stop()
+        self._stop_workspace()
+        if self._ext_rviz_process is not None and self._ext_rviz_process.poll() is None:
+            try:
+                self._ext_rviz_process.terminate()
+            except Exception:
+                pass
+            self._ext_rviz_process = None
+        super().closeEvent(event)
+

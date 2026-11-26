@@ -345,7 +345,7 @@ monitoring:
       auto_from_current: true
       min_w: 0.0
       max_motor_w: 36.0     # 3.0 A * 12.0 V = 36.0 W
-      max_total_w: 120.0    # Total arm power limit in Watts (6 motors)
+      max_total_w: 240.0    # Total arm power limit in Watts (20 A * 12 V = 240 W)
 
   # Graph X-axis time window spans (in seconds)
   time_windows:

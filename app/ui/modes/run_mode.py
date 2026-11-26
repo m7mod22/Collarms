@@ -319,6 +319,16 @@ class RunProgramMode(QWidget):
             self.btn_resume.setEnabled(False)
             self.btn_stop.setEnabled(False)
 
+        main_win = self.window()
+        if hasattr(main_win, "_update_arm_state_badge"):
+            if state == ProgramState.RUNNING:
+                main_win._update_arm_state_badge("arm_a", "RUNNING")
+                main_win._update_arm_state_badge("arm_b", "RUNNING")
+            elif state in (ProgramState.STOPPED, ProgramState.COMPLETED, ProgramState.IDLE):
+                main_win._update_arm_state_badge("arm_a", "IDLE")
+                main_win._update_arm_state_badge("arm_b", "IDLE")
+
+
     def _on_gate_state_changed(self, safety_state: SafetyState, estop: bool, min_dist: float) -> None:
         if estop:
             self.banner.setStyleSheet("background-color: #742a2a; border: 1px solid #e53e3e; border-radius: 6px; padding: 6px;")

@@ -86,6 +86,7 @@ class SimulatedArm:
     # Thread control
     running: bool = True
     rx_buffer: str = ""
+    lock: threading.RLock = field(default_factory=threading.RLock)
 
 
 class ArduinoSimulator:
@@ -118,6 +119,9 @@ class ArduinoSimulator:
                 os.unlink(symlink_path)
             except Exception:
                 pass
+
+        # Set non-blocking mode so simulator threads never block on slow PTY consumption
+        os.set_blocking(master_fd, False)
 
         try:
             os.symlink(slave_name, symlink_path)
@@ -156,8 +160,8 @@ class ArduinoSimulator:
             line += "\n"
         try:
             os.write(arm.master_fd, line.encode("ascii", errors="replace"))
-        except OSError:
-            pass  # Host may not have opened port yet
+        except (OSError, BlockingIOError):
+            pass  # Host may not have opened port yet or buffer is full
 
     def run(self) -> None:
         """Start simulator threads and interactive console."""
@@ -223,7 +227,7 @@ class ArduinoSimulator:
 
         verb = tokens[0].upper()
 
-        with self.lock:
+        with arm.lock:
             # 1. Heartbeat PING
             if verb == "PING":
                 seq = tokens[1] if len(tokens) > 1 else "0"
@@ -350,7 +354,7 @@ class ArduinoSimulator:
         rate_s = 0.02  # 50 Hz
         while self.running and arm.running:
             time.sleep(rate_s)
-            with self.lock:
+            with arm.lock:
                 now = time.time()
 
                 # Watchdog check: If moving and ping lost for >150ms -> fault
@@ -398,7 +402,7 @@ class ArduinoSimulator:
         rate_s = 0.02  # 50 Hz
         while self.running and arm.running:
             time.sleep(rate_s)
-            with self.lock:
+            with arm.lock:
                 self._send_pos_packet(arm)
 
     def _send_pos_packet(self, arm: SimulatedArm) -> None:
@@ -429,7 +433,7 @@ class ArduinoSimulator:
         rate_s = 0.10  # 10 Hz
         while self.running and arm.running:
             time.sleep(rate_s)
-            with self.lock:
+            with arm.lock:
                 arm.env_seq = (arm.env_seq + 1) & 0xFFFF
 
                 # Thermistor heating & cooling model
@@ -476,8 +480,8 @@ class ArduinoSimulator:
                     break
 
                 elif cmd == "status":
-                    with self.lock:
-                        for name, arm in self.arms.items():
+                    for name, arm in self.arms.items():
+                        with arm.lock:
                             angles_str = ", ".join(f"{a:.1f}°" for a in arm.stepper_angles)
                             temps_str = ", ".join(f"{t:.1f}°C" for t in arm.temperatures_c)
                             print(f"[{name.upper()}] State: {arm.state} | Angles: [{angles_str}] | Temps: [{temps_str}]")
@@ -492,7 +496,7 @@ class ArduinoSimulator:
 
                     if arm_key in self.arms and 1 <= joint_num <= 6:
                         arm = self.arms[arm_key]
-                        with self.lock:
+                        with arm.lock:
                             arm.injected_fault_joint = joint_num
                             arm.injected_fault_type = fault_kind
                             print(f"[SIMULATOR] Injected {fault_kind} on {arm_key.upper()} Joint {joint_num}.")
@@ -501,9 +505,9 @@ class ArduinoSimulator:
 
                 elif cmd == "clear":
                     arm_key = f"arm_{tokens[1].lower().replace('arm_', '')}" if len(tokens) > 1 else None
-                    with self.lock:
-                        for name, arm in self.arms.items():
-                            if arm_key is None or name == arm_key:
+                    for name, arm in self.arms.items():
+                        if arm_key is None or name == arm_key:
+                            with arm.lock:
                                 arm.injected_fault_joint = None
                                 arm.injected_fault_type = None
                                 arm.state = "IDLE"

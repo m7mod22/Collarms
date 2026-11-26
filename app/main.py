@@ -149,7 +149,9 @@ def main() -> int:
     try:
         exit_code = app.exec()
     finally:
-        logger.info("Shutting down hardware links...")
+        logger.info("Shutting down ROS 2 workspace and hardware links...")
+        if hasattr(window, "twin_view"):
+            window.twin_view._stop_workspace()
         for link in arm_links.values():
             link.disconnect()
 

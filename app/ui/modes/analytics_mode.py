@@ -200,7 +200,7 @@ class AnalyticsMode(QWidget):
         self._samples: Dict[str, List[MotorTelemetrySample]] = {
             "arm_a": [
                 MotorTelemetrySample(arm="arm_a", joint_id=1, target_deg=0.0, actual_deg=0.0, current_ma=620.0, voltage_v=12.0, temperature_c=36.5),
-                MotorTelemetrySample(arm="arm_a", joint_id=2, target_deg=0.0, actual_deg=0.0, current_ma=1180.0, voltage_v=12.0, temperature_c=47.5),
+                MotorTelemetrySample(arm="arm_a", joint_id=2, target_deg=0.0, actual_deg=0.0, current_ma=620.0, voltage_v=12.0, temperature_c=36.5),
                 MotorTelemetrySample(arm="arm_a", joint_id=3, target_deg=0.0, actual_deg=0.0, current_ma=890.0, voltage_v=12.0, temperature_c=41.0),
                 MotorTelemetrySample(arm="arm_a", joint_id=4, target_deg=0.0, actual_deg=0.0, current_ma=540.0, voltage_v=12.0, temperature_c=33.5),
                 MotorTelemetrySample(arm="arm_a", joint_id=5, target_deg=0.0, actual_deg=0.0, current_ma=490.0, voltage_v=12.0, temperature_c=31.8),
@@ -208,7 +208,7 @@ class AnalyticsMode(QWidget):
             ],
             "arm_b": [
                 MotorTelemetrySample(arm="arm_b", joint_id=1, target_deg=0.0, actual_deg=0.0, current_ma=645.0, voltage_v=12.0, temperature_c=37.2),
-                MotorTelemetrySample(arm="arm_b", joint_id=2, target_deg=0.0, actual_deg=0.0, current_ma=1210.0, voltage_v=12.0, temperature_c=48.2),
+                MotorTelemetrySample(arm="arm_b", joint_id=2, target_deg=0.0, actual_deg=0.0, current_ma=645.0, voltage_v=12.0, temperature_c=37.2),
                 MotorTelemetrySample(arm="arm_b", joint_id=3, target_deg=0.0, actual_deg=0.0, current_ma=915.0, voltage_v=12.0, temperature_c=41.8),
                 MotorTelemetrySample(arm="arm_b", joint_id=4, target_deg=0.0, actual_deg=0.0, current_ma=555.0, voltage_v=12.0, temperature_c=34.0),
                 MotorTelemetrySample(arm="arm_b", joint_id=5, target_deg=0.0, actual_deg=0.0, current_ma=505.0, voltage_v=12.0, temperature_c=32.2),
@@ -388,6 +388,7 @@ class AnalyticsMode(QWidget):
             s = samples[i]
             if degrees and i < len(degrees):
                 s.actual_deg = float(degrees[i])
+                s.target_deg = s.actual_deg
             if currents and i < len(currents):
                 s.current_ma = float(currents[i])
             if temps and i < len(temps):
@@ -406,29 +407,35 @@ class AnalyticsMode(QWidget):
                     f"Joint operating at {status.value} threshold",
                 )
 
-        self._refresh_summary()
+        # Throttle summary refresh to 5 Hz max to eliminate 120 Hz GUI stylesheet churn
+        now = time.time()
+        if now - getattr(self, "_last_summary_time", 0.0) >= 0.2:
+            self._last_summary_time = now
+            self._refresh_summary()
 
     def _refresh_summary(self) -> None:
         all_samples = self._samples["arm_a"] + self._samples["arm_b"]
         all_statuses = [s.health_status for s in all_samples]
 
         sys_status, msg = evaluate_system_health(all_statuses)
-        bg, fg, bd = SYSTEM_COLORS.get(sys_status, ("#1c4532", "#48bb78", "#2f855a"))
-        self.lbl_sys_status.setText(sys_status.value)
-        self.lbl_sys_status.setStyleSheet(
-            f"background-color: {bg}; color: {fg}; border: 1px solid {bd}; "
-            f"border-radius: 6px; padding: 4px 10px; font-weight: 800; font-size: 12px;"
-        )
-        self.lbl_sys_message.setText(msg)
+        if self.lbl_sys_status.text() != sys_status.value:
+            bg, fg, bd = SYSTEM_COLORS.get(sys_status, ("#1c4532", "#48bb78", "#2f855a"))
+            self.lbl_sys_status.setText(sys_status.value)
+            self.lbl_sys_status.setStyleSheet(
+                f"background-color: {bg}; color: {fg}; border: 1px solid {bd}; "
+                f"border-radius: 6px; padding: 4px 10px; font-weight: 800; font-size: 12px;"
+            )
+            self.lbl_sys_message.setText(msg)
 
-        # Update Pills
-        tot_power = sum(s.power_w for s in all_samples)
-        max_temp = max((s.temperature_c for s in all_samples), default=0.0)
-        tot_lost = sum(s.lost_steps for s in all_samples)
+        if self.isVisible():
+            # Update Pills only when Analytics tab is visible
+            tot_power = sum(s.power_w for s in all_samples)
+            max_temp = max((s.temperature_c for s in all_samples), default=0.0)
+            tot_lost = sum(s.lost_steps for s in all_samples)
 
-        self.pill_power.setText(f"Total Power: {tot_power:.1f} W")
-        self.pill_temp.setText(f"Max Temp: {max_temp:.1f} °C")
-        self.pill_steps.setText(f"Lost Steps: {tot_lost}")
+            self.pill_power.setText(f"Total Power: {tot_power:.1f} W")
+            self.pill_temp.setText(f"Max Temp: {max_temp:.1f} °C")
+            self.pill_steps.setText(f"Lost Steps: {tot_lost}")
 
     def _log_event(self, source: str, component: str, severity: str, metric: str, desc: str) -> None:
         row = self.log_table.rowCount()

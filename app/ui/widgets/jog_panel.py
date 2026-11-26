@@ -74,6 +74,7 @@ class ArmJogWidget(QWidget):
         self.arm_links = arm_links
         self.kinematics = ArmKinematics(ArmKinematicParams(arm_name=arm_name))
         self.current_angles: List[float] = [0.0] * 6
+        self._active_dragging_joint: Optional[int] = None
 
         self._build_ui()
 
@@ -430,6 +431,7 @@ class ArmJogWidget(QWidget):
             layout_joints.addWidget(card)
 
             # Connect slider events for both Safe and Expert Modes
+            slider.sliderPressed.connect(lambda j=i: self._on_slider_pressed(j))
             slider.sliderReleased.connect(lambda j=i: self._on_slider_released(j))
             slider.valueChanged.connect(lambda val, j=i: self._on_slider_value_changed(j, val))
 
@@ -579,6 +581,9 @@ class ArmJogWidget(QWidget):
 
     def _on_home_arm_clicked(self) -> None:
         """Home all joints of this arm to 0.0° at the chosen arm jog speed."""
+        self._active_dragging_joint = None
+        self._pending_drag_joint = None
+        self._pending_drag_val = None
         speed_val = self.spin_speed.value() if hasattr(self, "spin_speed") else 25.0
         accepted, _ = self.gate.home_arm(self.arm_name, joint_id=0, speed_pct=speed_val)
         link = self.arm_links.get(self.arm_name)
@@ -656,10 +661,18 @@ class ArmJogWidget(QWidget):
         )
         self.gate.submit_command(self.arm_name, cmd)
 
+    def _on_slider_pressed(self, joint_id: int) -> None:
+        """Triggered when user presses/starts dragging slider: tracks active interaction."""
+        self._active_dragging_joint = joint_id
+
     def _on_slider_value_changed(self, joint_id: int, value: int) -> None:
         """Triggered live on slider drag: updates Current Angle readout immediately (leaves Target box untouched)."""
         idx = joint_id - 1
         val_float = float(value)
+        if self.joint_sliders[idx].isSliderDown():
+            self._active_dragging_joint = joint_id
+        else:
+            self._active_dragging_joint = None
 
         # Update Current Angle badge immediately while dragging
         self.joint_val_labels[idx].setText(f"Cur: {val_float:.1f}°")
@@ -698,6 +711,10 @@ class ArmJogWidget(QWidget):
 
     def _on_slider_released(self, joint_id: int) -> None:
         """Triggered on slider release (Safe Mode): dispatches motion command."""
+        self._active_dragging_joint = None
+        self._pending_drag_joint = None
+        self._pending_drag_val = None
+
         if not hasattr(self, "combo_jog_mode") or self.combo_jog_mode.currentIndex() == 0:
             idx = joint_id - 1
             target_angle = float(self.joint_sliders[idx].value())
@@ -816,26 +833,33 @@ class ArmJogWidget(QWidget):
 
     def update_telemetry(self, angles: List[float]) -> None:
         """Update live angles, slider positions, and Cartesian readouts from hardware telemetry."""
-        self.current_angles = list(angles)
+        angles_changed = False
         for i in range(min(len(angles), 6)):
-            # 1. Update High-Visibility Current Angle Badge (guard against identical text redraw churn)
-            new_text = f"Cur: {angles[i]:.1f}°"
-            if self.joint_val_labels[i].text() != new_text:
-                self.joint_val_labels[i].setText(new_text)
+            is_active = (
+                self.joint_sliders[i].isSliderDown()
+                or (getattr(self, "_active_dragging_joint", None) == (i + 1))
+                or (self._pending_drag_joint == (i + 1))
+            )
+            if not is_active:
+                if abs(self.current_angles[i] - angles[i]) > 0.02:
+                    angles_changed = True
+                    self.current_angles[i] = angles[i]
+                    new_text = f"Cur: {angles[i]:.1f}°"
+                    if self.joint_val_labels[i].text() != new_text:
+                        self.joint_val_labels[i].setText(new_text)
 
-            # 2. Update slider if user is not actively dragging it
-            if not self.joint_sliders[i].isSliderDown():
-                target_slider_val = int(round(angles[i]))
-                if self.joint_sliders[i].value() != target_slider_val:
-                    self.joint_sliders[i].blockSignals(True)
-                    self.joint_sliders[i].setValue(target_slider_val)
-                    self.joint_sliders[i].blockSignals(False)
+                    target_slider_val = int(round(angles[i]))
+                    if self.joint_sliders[i].value() != target_slider_val:
+                        self.joint_sliders[i].blockSignals(True)
+                        self.joint_sliders[i].setValue(target_slider_val)
+                        self.joint_sliders[i].blockSignals(False)
 
-        # Update Cartesian XYZ
-        fk = self.kinematics.forward_kinematics(angles, frame="local")
-        self.lbl_x.setText(f"X: {fk.x:.1f} mm")
-        self.lbl_y.setText(f"Y: {fk.y:.1f} mm")
-        self.lbl_z.setText(f"Z: {fk.z:.1f} mm")
+        # Update Cartesian XYZ only if angles actually changed
+        if angles_changed:
+            fk = self.kinematics.forward_kinematics(self.current_angles, frame="local")
+            self.lbl_x.setText(f"X: {fk.x:.1f} mm")
+            self.lbl_y.setText(f"Y: {fk.y:.1f} mm")
+            self.lbl_z.setText(f"Z: {fk.z:.1f} mm")
 
 
 class JogPanel(QWidget):

@@ -10,10 +10,11 @@ Architectural Rules:
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 from typing import Dict, Optional
 
-from PySide6.QtCore import QObject, Qt, Signal, Slot
+from PySide6.QtCore import QObject, QTimer, Qt, Signal, Slot
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (
     QComboBox,
@@ -65,6 +66,7 @@ class MainWindow(QMainWindow):
         gate: CommandGate,
         arm_links: Dict[str, BaseArmLink],
         parent: Optional[QWidget] = None,
+        auto_start_ros2: Optional[bool] = None,
     ) -> None:
         super().__init__(parent)
         self.gate = gate
@@ -89,6 +91,11 @@ class MainWindow(QMainWindow):
 
         self._build_ui()
         self._connect_signals()
+
+        if auto_start_ros2 is None:
+            auto_start_ros2 = os.environ.get("QT_QPA_PLATFORM") != "offscreen"
+        if auto_start_ros2 and hasattr(self, "twin_view"):
+            QTimer.singleShot(0, self.twin_view._start_workspace)
 
     # --------------------------------------------------------------------------
     # Backend Bridge Wiring
@@ -407,14 +414,20 @@ class MainWindow(QMainWindow):
         self.safety_badge.setText(state)
         if state == "SAFE":
             self.safety_badge.setObjectName("safetyBadgeSafe")
-        elif state == "SLOW":
-            self.safety_badge.setObjectName("safetyBadgeSlow")
-        else:
-            self.safety_badge.setObjectName("safetyBadgeStop")
+        old_state = getattr(self, "_last_safety_state", None)
+        if state != old_state:
+            self._last_safety_state = state
+            self.safety_badge.setText(f"Safety: {state}")
+            if state == "OK":
+                self.safety_badge.setObjectName("safetyBadgeOk")
+            elif state == "SLOW":
+                self.safety_badge.setObjectName("safetyBadgeSlow")
+            else:
+                self.safety_badge.setObjectName("safetyBadgeStop")
 
-        # Force style re-polish
-        self.safety_badge.style().unpolish(self.safety_badge)
-        self.safety_badge.style().polish(self.safety_badge)
+            # Force style re-polish only on state transition
+            self.safety_badge.style().unpolish(self.safety_badge)
+            self.safety_badge.style().polish(self.safety_badge)
 
         self.min_dist_label.setText(f"Min Distance: {min_dist:.1f} mm")
 
@@ -440,24 +453,32 @@ class MainWindow(QMainWindow):
                 status, _ = evaluate_system_health(statuses)
                 badge = getattr(self, "arm_a_health_badge", None) if arm_name == "arm_a" else getattr(self, "arm_b_health_badge", None)
                 if badge is not None:
-                    if status == SystemHealthStatus.OPTIMAL:
-                        badge.setText("Perfect")
-                        badge.setStyleSheet("background-color: #1c4532; color: #48bb78; border: 1px solid #2f855a; border-radius: 6px; padding: 4px 8px; font-weight: 700; font-size: 11px;")
-                    elif status == SystemHealthStatus.OPERATIONAL:
-                        badge.setText("Good")
-                        badge.setStyleSheet("background-color: #22543d; color: #68d391; border: 1px solid #38a169; border-radius: 6px; padding: 4px 8px; font-weight: 700; font-size: 11px;")
-                    elif status == SystemHealthStatus.WARNING:
-                        badge.setText("Poor")
-                        badge.setStyleSheet("background-color: #744210; color: #ecc94b; border: 1px solid #d69e2e; border-radius: 6px; padding: 4px 8px; font-weight: 700; font-size: 11px;")
-                    else:
-                        badge.setText("Faulty")
-                        badge.setStyleSheet("background-color: #742a2a; color: #f56565; border: 1px solid #e53e3e; border-radius: 6px; padding: 4px 8px; font-weight: 700; font-size: 11px;")
+                    target_text = "Perfect" if status == SystemHealthStatus.OPTIMAL else (
+                        "Good" if status == SystemHealthStatus.OPERATIONAL else (
+                            "Poor" if status == SystemHealthStatus.WARNING else "Faulty"
+                        )
+                    )
+                    # Only recompute style if badge state actually changed
+                    if badge.text() != target_text:
+                        badge.setText(target_text)
+                        if status == SystemHealthStatus.OPTIMAL:
+                            badge.setStyleSheet("background-color: #1c4532; color: #48bb78; border: 1px solid #2f855a; border-radius: 6px; padding: 4px 8px; font-weight: 700; font-size: 11px;")
+                        elif status == SystemHealthStatus.OPERATIONAL:
+                            badge.setStyleSheet("background-color: #22543d; color: #68d391; border: 1px solid #38a169; border-radius: 6px; padding: 4px 8px; font-weight: 700; font-size: 11px;")
+                        elif status == SystemHealthStatus.WARNING:
+                            badge.setStyleSheet("background-color: #744210; color: #ecc94b; border: 1px solid #d69e2e; border-radius: 6px; padding: 4px 8px; font-weight: 700; font-size: 11px;")
+                        else:
+                            badge.setStyleSheet("background-color: #742a2a; color: #f56565; border: 1px solid #e53e3e; border-radius: 6px; padding: 4px 8px; font-weight: 700; font-size: 11px;")
 
         # 3. Forward to MonitorMode
         if hasattr(self, "monitor_mode") and hasattr(self.monitor_mode, "on_telemetry"):
             self.monitor_mode.on_telemetry(arm_name, response)
 
         if isinstance(response, PositionResponse):
+            link = self.arm_links.get(arm_name)
+            if link and hasattr(link, "state"):
+                self._update_arm_state_badge(arm_name, link.state)
+
             angles = response.encoder_angles_deg or response.stepper_angles_deg
             manual_widget = getattr(self, "manual_jog_mode", getattr(self, "manual_mode", None))
             if manual_widget and hasattr(manual_widget, "on_telemetry"):
@@ -468,9 +489,12 @@ class MainWindow(QMainWindow):
             labels = getattr(self, "arm_a_pos_labels", []) if arm_name == "arm_a" else getattr(self, "arm_b_pos_labels", [])
             if labels:
                 for i in range(min(len(labels), len(angles))):
-                    labels[i].setText(f"{angles[i]:.1f}°")
+                    txt = f"{angles[i]:.1f}°"
+                    if labels[i].text() != txt:
+                        labels[i].setText(txt)
 
         elif isinstance(response, StatusResponse):
+            self._update_arm_state_badge(arm_name, response.state)
             # Log significant status changes
             if response.state == ArmState.FAULT:
                 self._log_message(f"[{arm_name.upper()}] FAULT: {response.message} (code {response.fault_code.value})")
@@ -478,6 +502,54 @@ class MainWindow(QMainWindow):
                 if badge is not None:
                     badge.setText("Faulty")
                     badge.setStyleSheet("background-color: #742a2a; color: #f56565; border: 1px solid #e53e3e; border-radius: 6px; padding: 4px 8px; font-weight: 700; font-size: 11px;")
+
+    def _update_arm_state_badge(self, arm_name: str, state: str | ArmState) -> None:
+        """Updates the physical state indicator badge for Arm A or Arm B.
+
+        Supports the 4 physical states: IDLE, MANUAL, RUNNING, FAULT (plus HOMING).
+        """
+        badge = getattr(self, "arm_a_state_badge", None) if arm_name == "arm_a" else getattr(self, "arm_b_state_badge", None)
+        if badge is None:
+            return
+
+        # Normalize state
+        raw_val = state.value if isinstance(state, ArmState) else str(state)
+        normalized = raw_val.strip().upper()
+
+        if normalized in ("JOGGING", "MANUAL", "JOG"):
+            display_state = "MANUAL"
+            bg, fg, bd = "#2b6cb0", "#bee3f8", "#3182ce"
+        elif normalized in ("RUNNING", "MOVING"):
+            is_prog_running = hasattr(self, "run_program_mode") and hasattr(self.run_program_mode, "runner") and getattr(self.run_program_mode.runner, "is_running", False)
+            if normalized == "RUNNING" or is_prog_running:
+                display_state = "RUNNING"
+                bg, fg, bd = "#22543d", "#68d391", "#38a169"
+            else:
+                display_state = "MANUAL"
+                bg, fg, bd = "#2b6cb0", "#bee3f8", "#3182ce"
+        elif normalized == "HOMING":
+            display_state = "HOMING"
+            bg, fg, bd = "#2c5282", "#90cdf4", "#4299e1"
+        elif normalized in ("FAULT", "ERROR", "STOPPED"):
+            if normalized == "STOPPED":
+                display_state = "IDLE"
+                bg, fg, bd = "#4a5568", "#e2e8f0", "#718096"
+            else:
+                display_state = "FAULT"
+                bg, fg, bd = "#742a2a", "#f56565", "#e53e3e"
+        else:  # IDLE or default
+            display_state = "IDLE"
+            bg, fg, bd = "#4a5568", "#e2e8f0", "#718096"
+
+        arm_label = "Arm A" if arm_name == "arm_a" else "Arm B"
+        target_text = f"{arm_label}: {display_state}"
+        if badge.text() != target_text:
+            badge.setText(target_text)
+            badge.setStyleSheet(
+                f"background-color: {bg}; color: {fg}; border: 1px solid {bd}; "
+                f"border-radius: 6px; padding: 4px 10px; font-weight: 700; font-size: 11px;"
+            )
+
 
     def _get_arm_jog_speed(self, arm_name: str) -> float:
         """Fetch the current operator-selected jog speed from the Manual Jog panel."""
@@ -493,6 +565,7 @@ class MainWindow(QMainWindow):
 
     def _on_home_arm_clicked(self, arm_name: str) -> None:
         """Dispatches homing command to arm at the operator-selected jog speed."""
+        self._update_arm_state_badge(arm_name, "HOMING")
         speed = self._get_arm_jog_speed(arm_name)
         accepted, _ = self.gate.home_arm(arm_name, speed_pct=speed)
         link = self.arm_links.get(arm_name)
@@ -505,6 +578,8 @@ class MainWindow(QMainWindow):
 
     def _on_home_all_clicked(self) -> None:
         """Sequentially homes both arms at their operator-selected jog speeds."""
+        self._update_arm_state_badge("arm_a", "HOMING")
+        self._update_arm_state_badge("arm_b", "HOMING")
         speed_a = self._get_arm_jog_speed("arm_a")
         speed_b = self._get_arm_jog_speed("arm_b")
         accepted, _ = self.gate.home_all(speed_pct_first=speed_a, speed_pct_second=speed_b)
@@ -573,3 +648,18 @@ class MainWindow(QMainWindow):
             self.terminal_panel.hide()
         else:
             self.terminal_panel.set_layout_mode(self.terminal_preference)
+
+    def closeEvent(self, event) -> None:
+        """Ensures ROS 2 workspace is stopped and pending telemetry is flushed before exit."""
+        try:
+            if hasattr(self, "twin_view"):
+                self.twin_view._stop_workspace()
+        except Exception as exc:
+            logger.warning(f"Error stopping ROS 2 workspace during closeEvent: {exc}")
+        try:
+            if hasattr(self, "monitor_mode") and hasattr(self.monitor_mode, "manager"):
+                self.monitor_mode.manager.flush()
+                self.monitor_mode.db.checkpoint()
+        except Exception as exc:
+            logger.warning(f"Error during closeEvent telemetry flush: {exc}")
+        super().closeEvent(event)

@@ -222,10 +222,16 @@ class SerialArmLink(BaseArmLink):
                     logger.error(f"[{self.arm_name}] TX write error: {exc}")
                     break
 
-            # 2. Handle Receive
+            # 2. Handle Receive: drain waiting lines to prevent buffer lag & telemetry stutter
             try:
-                raw_line = self._serial.readline()
-                if raw_line:
+                lines_read = 0
+                while self._running and self._serial and self._serial.is_open:
+                    if getattr(self._serial, "in_waiting", 0) == 0 and lines_read > 0:
+                        break
+                    raw_line = self._serial.readline()
+                    if not raw_line:
+                        break
+                    lines_read += 1
                     line_str = raw_line.decode("ascii", errors="ignore").strip()
                     if line_str:
                         response = decode_line(line_str)
@@ -235,6 +241,8 @@ class SerialArmLink(BaseArmLink):
                                 if angles:
                                     self.current_angles = list(angles)
                             self._notify(response)
+                    if lines_read >= 50:
+                        break
             except Exception as exc:
                 logger.error(f"[{self.arm_name}] RX read error: {exc}")
                 time.sleep(0.01)
@@ -476,6 +484,7 @@ class FakeArmLink(BaseArmLink):
         telemetry_counter = 0
 
         while self._running:
+            to_notify: List[ResponseType] = []
             with self._lock:
                 effective_speed = max(1.0, self.speed_deg_s * self.speed_scale)
                 max_step = effective_speed * dt
@@ -493,7 +502,7 @@ class FakeArmLink(BaseArmLink):
                     if all_reached:
                         self.state = ArmState.IDLE
                         if not self._quiet_move and self._active_seq > 0:
-                            self._notify(AchievedResponse(seq=self._active_seq))
+                            to_notify.append(AchievedResponse(seq=self._active_seq))
                             self._active_seq = 0
 
                 elif self.state == ArmState.JOGGING:
@@ -524,8 +533,30 @@ class FakeArmLink(BaseArmLink):
                 telemetry_counter += 1
                 if telemetry_counter >= 5:
                     telemetry_counter = 0
-                    self._emit_position()
-                    self._emit_status()
-                    self._emit_environment()
+                    to_notify.append(
+                        PositionResponse(
+                            stepper_angles_deg=list(self.current_angles),
+                            encoder_angles_deg=list(self.current_angles),
+                            seq=0,
+                        )
+                    )
+                    to_notify.append(
+                        StatusResponse(
+                            state=self.state,
+                            fault_code=self.fault_code,
+                            message=f"Simulated {self.arm_name}",
+                        )
+                    )
+                    to_notify.append(
+                        EnvironmentResponse(
+                            temperatures_c=list(self.temperatures_c),
+                            currents_ma=list(self.currents_ma),
+                            seq=0,
+                        )
+                    )
+
+            # Emit outside lock so GUI or command threads calling send() never block
+            for resp in to_notify:
+                self._notify(resp)
 
             time.sleep(dt)

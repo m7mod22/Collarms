@@ -13,6 +13,7 @@ Implements Section 4 of UI Specification:
 from __future__ import annotations
 
 import logging
+import threading
 from collections import deque
 from typing import Dict, List, Optional
 
@@ -89,6 +90,7 @@ class QuadTerminalPanel(QWidget):
         self.arm_links = arm_links
 
         # High-rate batching queues
+        self._queue_lock = threading.Lock()
         self._incoming_queue_a: List[str] = []
         self._incoming_queue_b: List[str] = []
 
@@ -286,34 +288,41 @@ class QuadTerminalPanel(QWidget):
             target_arm = "arm_b"
 
         formatted = f"[{clean_tag}] {text}" if not text.startswith(f"[{clean_tag}]") else text
-        if target_arm == "arm_a":
-            self._incoming_queue_a.append((clean_tag, formatted))
-        else:
-            self._incoming_queue_b.append((clean_tag, formatted))
+        with self._queue_lock:
+            if target_arm == "arm_a":
+                self._incoming_queue_a.append((clean_tag, formatted))
+            else:
+                self._incoming_queue_b.append((clean_tag, formatted))
 
     @Slot()
     def _flush_batch_queues(self) -> None:
         """Batch-append lines to keep the UI smooth at 30Hz."""
         action_tags = ("TX", "ACK", "ACHIEVED", "FAULT", "CMD", "STOP", "GATE")
 
-        if self._incoming_queue_a:
-            lines = self._incoming_queue_a[:]
+        with self._queue_lock:
+            lines_a = self._incoming_queue_a[:] if self._incoming_queue_a else []
             self._incoming_queue_a.clear()
-            for tag, text in lines:
+            lines_b = self._incoming_queue_b[:] if self._incoming_queue_b else []
+            self._incoming_queue_b.clear()
+
+        if lines_a:
+            for tag, text in lines_a:
                 if tag in action_tags:
                     self.term_top_a.append_line(text)
                 else:
-                    if self.filter_checks_a.get(tag, None) is None or self.filter_checks_a[tag].isChecked():
+                    chk_key = "SAFETY" if tag in ("SAFETY", "STATUS") else tag
+                    chk = self.filter_checks_a.get(chk_key)
+                    if chk is None or chk.isChecked():
                         self.term_bottom_a.append_line(text)
 
-        if self._incoming_queue_b:
-            lines = self._incoming_queue_b[:]
-            self._incoming_queue_b.clear()
-            for tag, text in lines:
+        if lines_b:
+            for tag, text in lines_b:
                 if tag in action_tags:
                     self.term_top_b.append_line(text)
                 else:
-                    if self.filter_checks_b.get(tag, None) is None or self.filter_checks_b[tag].isChecked():
+                    chk_key = "SAFETY" if tag in ("SAFETY", "STATUS") else tag
+                    chk = self.filter_checks_b.get(chk_key)
+                    if chk is None or chk.isChecked():
                         self.term_bottom_b.append_line(text)
 
     def _unhide_all(self, arm_name: str) -> None:

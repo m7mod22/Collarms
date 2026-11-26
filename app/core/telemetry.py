@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import math
 import os
+import queue
 import sqlite3
 import threading
 import time
@@ -79,8 +80,15 @@ class MotorTelemetrySample:
         return evaluate_motor_health(self)
 
 
-def evaluate_motor_health(sample: MotorTelemetrySample) -> MotorHealthStatus:
-    """Classifies motor health based on temperature, position error, current, and lost steps."""
+def evaluate_motor_health(sample: MotorTelemetrySample, enforce_thresholds: bool = False) -> MotorHealthStatus:
+    """Classifies motor health based on temperature, position error, current, and lost steps.
+
+    NOTE: Defaulted to PERFECT per system requirements until custom parameter equations
+    (temperature ranges 25-35°C, current ranges 1.0-1.2A, etc.) are configured.
+    """
+    if not enforce_thresholds:
+        return MotorHealthStatus.PERFECT
+
     err = abs(sample.error_deg)
     temp = sample.temperature_c
     current = abs(sample.current_ma)
@@ -101,8 +109,11 @@ def evaluate_motor_health(sample: MotorTelemetrySample) -> MotorHealthStatus:
     return MotorHealthStatus.PERFECT
 
 
-def evaluate_system_health(statuses: List[MotorHealthStatus]) -> Tuple[SystemHealthStatus, str]:
+def evaluate_system_health(statuses: List[MotorHealthStatus], enforce_thresholds: bool = False) -> Tuple[SystemHealthStatus, str]:
     """Rolls up motor health statuses to system-wide health level."""
+    if not enforce_thresholds:
+        return SystemHealthStatus.OPTIMAL, "All 12 joints operating in optimal condition"
+
     if not statuses:
         return SystemHealthStatus.OPTIMAL, "No active telemetry"
 
@@ -113,6 +124,7 @@ def evaluate_system_health(statuses: List[MotorHealthStatus]) -> Tuple[SystemHea
     if any(s == MotorHealthStatus.GOOD for s in statuses):
         return SystemHealthStatus.OPERATIONAL, "System operational; minor motor wear within tolerances"
     return SystemHealthStatus.OPTIMAL, "All 12 joints operating in optimal condition"
+
 
 
 @dataclass
@@ -302,23 +314,35 @@ class TelemetryDatabase:
         metric: str = "current",
         max_points: int = 150,
     ) -> Tuple[List[float], List[float]]:
-        """Queries time-series telemetry between start_time and end_time.
+        """Queries time-series telemetry between start_time and end_time on a fixed synchronized grid.
 
         Returns (x_vals, y_vals):
-          - x_vals: Timestamps relative to end_time in seconds (e.g. -60.0 to 0.0).
+          - x_vals: Timestamps relative to end_time in seconds (e.g. -3600.0 to 0.0),
+                    aligned on a fixed grid of max_points.
           - y_vals: Floating point values for the requested metric:
-              - 'current': Amperes (A)
-              - 'temperature': Celsius (°C)
-              - 'power': Watts (W)
+              - 'current': Amperes (A), baseline 0.0 A when inactive.
+              - 'temperature': Celsius (°C), baseline 25.0 °C when inactive.
+              - 'power': Watts (W), baseline 0.0 W when inactive.
             If joint_id is None and metric == 'power', returns total arm power.
         """
         if end_time <= start_time:
             return [], []
 
         span = end_time - start_time
-        bucket_s = max(0.05, span / float(max(10, max_points)))
+        num_points = max(10, max_points)
+        bucket_s = span / float(num_points)
+
+        default_val = 25.0 if metric == "temperature" else 0.0
 
         with self._lock, self._get_connection() as conn:
+            # Check if any records exist at all in database for this arm
+            has_records = conn.execute(
+                "SELECT 1 FROM telemetry_raw WHERE arm = ? LIMIT 1",
+                (arm,),
+            ).fetchone()
+            if not has_records:
+                return [], []
+
             if joint_id is not None:
                 if metric == "current":
                     val_expr = "current_ma / 1000.0"
@@ -329,42 +353,52 @@ class TelemetryDatabase:
 
                 query = f"""
                     SELECT
-                        (CAST(timestamp / ? AS INTEGER) * ?) AS t_bucket,
+                        (CAST((timestamp - ?) / ? AS INTEGER)) AS b_idx,
                         AVG({val_expr}) AS val
                     FROM telemetry_raw
                     WHERE arm = ? AND joint_id = ? AND timestamp BETWEEN ? AND ?
-                    GROUP BY t_bucket
-                    ORDER BY t_bucket ASC
+                    GROUP BY b_idx
+                    ORDER BY b_idx ASC
                 """
-                cursor = conn.execute(query, (bucket_s, bucket_s, arm, joint_id, start_time, end_time))
-                rows = cursor.fetchall()
+                cursor = conn.execute(
+                    query,
+                    (start_time, bucket_s, arm, joint_id, start_time, end_time),
+                )
+                bucket_map = {
+                    min(num_points - 1, max(0, int(row[0]))): float(row[1])
+                    for row in cursor.fetchall()
+                }
             else:
                 # Total power summed across joints per bucket
-                query = """
+                query = f"""
                     SELECT
-                        t_bucket,
+                        b_idx,
                         SUM(avg_joint_pwr) AS val
                     FROM (
                         SELECT
-                            (CAST(timestamp / ? AS INTEGER) * ?) AS t_bucket,
+                            (CAST((timestamp - ?) / ? AS INTEGER)) AS b_idx,
                             joint_id,
                             AVG(power_w) AS avg_joint_pwr
                         FROM telemetry_raw
                         WHERE arm = ? AND timestamp BETWEEN ? AND ?
-                        GROUP BY t_bucket, joint_id
+                        GROUP BY b_idx, joint_id
                     )
-                    GROUP BY t_bucket
-                    ORDER BY t_bucket ASC
+                    GROUP BY b_idx
+                    ORDER BY b_idx ASC
                 """
-                cursor = conn.execute(query, (bucket_s, bucket_s, arm, start_time, end_time))
-                rows = cursor.fetchall()
+                cursor = conn.execute(
+                    query,
+                    (start_time, bucket_s, arm, start_time, end_time),
+                )
+                bucket_map = {
+                    min(num_points - 1, max(0, int(row[0]))): float(row[1])
+                    for row in cursor.fetchall()
+                }
 
-            x_vals = []
-            y_vals = []
-            for r in rows:
-                t_rel = float(r[0]) - end_time
-                x_vals.append(t_rel)
-                y_vals.append(float(r[1]))
+            x_vals = [(i * bucket_s) - span for i in range(num_points)]
+            y_vals = [bucket_map.get(i, default_val) for i in range(num_points)]
+            x_vals.append(0.0)
+            y_vals.append(y_vals[-1])
 
             return x_vals, y_vals
 
@@ -474,43 +508,88 @@ class TelemetryDatabase:
             )
 
     def get_cycle_overlay(
-        self, program_name: str, arm: str, joint_id: int, max_cycles: int = 3
+        self,
+        arm: str,
+        program_name: Optional[str] = None,
+        joint_id: Optional[int] = None,
+        max_cycles: int = 3,
     ) -> List[CycleOverlayData]:
         """Retrieves normalized trajectory telemetry for up to N recent cycles of a program."""
         with self._lock, self._get_connection() as conn:
-            cycle_rows = conn.execute(
-                """
-                SELECT cycle_id, program_name, start_time, end_time, duration_s, status
-                FROM cycles
-                WHERE program_name = ? AND status = 'COMPLETED'
-                ORDER BY start_time DESC
-                LIMIT ?
-                """,
-                (program_name, max_cycles),
-            ).fetchall()
+            if program_name:
+                cycle_rows = conn.execute(
+                    """
+                    SELECT cycle_id, program_name, start_time, end_time, duration_s, status
+                    FROM cycles
+                    WHERE program_name = ? AND status = 'COMPLETED'
+                    ORDER BY start_time DESC
+                    LIMIT ?
+                    """,
+                    (program_name, max_cycles),
+                ).fetchall()
+            else:
+                cycle_rows = conn.execute(
+                    """
+                    SELECT cycle_id, program_name, start_time, end_time, duration_s, status
+                    FROM cycles
+                    WHERE status = 'COMPLETED'
+                    ORDER BY start_time DESC
+                    LIMIT ?
+                    """,
+                    (max_cycles,),
+                ).fetchall()
 
             overlays = []
             for c_row in cycle_rows:
                 c_id = c_row["cycle_id"]
-                samples_cursor = conn.execute(
-                    """
-                    SELECT progress_pct, current_ma, temperature_c, error_deg, timestamp
-                    FROM cycle_samples
-                    WHERE cycle_id = ? AND arm = ? AND joint_id = ?
-                    ORDER BY progress_pct ASC
-                    """,
-                    (c_id, arm, joint_id),
-                )
-                sample_list = [
-                    CycleSampleRecord(
-                        progress_pct=s["progress_pct"],
-                        current_ma=s["current_ma"],
-                        temperature_c=s["temperature_c"],
-                        error_deg=s["error_deg"],
-                        timestamp=s["timestamp"],
+                if joint_id is not None:
+                    samples_cursor = conn.execute(
+                        """
+                        SELECT progress_pct, current_ma, temperature_c, error_deg, timestamp
+                        FROM cycle_samples
+                        WHERE cycle_id = ? AND arm = ? AND joint_id = ?
+                        ORDER BY progress_pct ASC
+                        """,
+                        (c_id, arm, joint_id),
                     )
-                    for s in samples_cursor.fetchall()
-                ]
+                    sample_list = [
+                        CycleSampleRecord(
+                            progress_pct=s["progress_pct"],
+                            current_ma=s["current_ma"],
+                            temperature_c=s["temperature_c"],
+                            error_deg=s["error_deg"],
+                            timestamp=s["timestamp"],
+                        )
+                        for s in samples_cursor.fetchall()
+                    ]
+                else:
+                    # Total arm current/power aggregated across all joints for this cycle
+                    samples_cursor = conn.execute(
+                        """
+                        SELECT
+                            progress_pct,
+                            SUM(current_ma) as current_ma,
+                            AVG(temperature_c) as temperature_c,
+                            MAX(ABS(error_deg)) as error_deg,
+                            AVG(timestamp) as timestamp
+                        FROM cycle_samples
+                        WHERE cycle_id = ? AND arm = ?
+                        GROUP BY progress_pct
+                        ORDER BY progress_pct ASC
+                        """,
+                        (c_id, arm),
+                    )
+                    sample_list = [
+                        CycleSampleRecord(
+                            progress_pct=s["progress_pct"],
+                            current_ma=s["current_ma"],
+                            temperature_c=s["temperature_c"],
+                            error_deg=s["error_deg"],
+                            timestamp=s["timestamp"],
+                        )
+                        for s in samples_cursor.fetchall()
+                    ]
+
                 overlays.append(
                     CycleOverlayData(
                         cycle_id=c_id,
@@ -524,7 +603,88 @@ class TelemetryDatabase:
                 )
             return overlays
 
-    # --- Retention & Aggregation ---
+    # --- Retention & Storage Cap (configurable up to 1.5 GB) ---
+
+    def enforce_storage_limit(self, max_bytes: int = 1_500_000_000, retention_days: int = 180) -> None:
+        """Enforces retention_days cutoff and storage cap <= max_bytes (default: 1.5 GB)."""
+        db_file = Path(self.db_path)
+        if not db_file.exists():
+            return
+
+        wal_file = Path(f"{self.db_path}-wal")
+        shm_file = Path(f"{self.db_path}-shm")
+
+        def _total_size_bytes() -> int:
+            total = db_file.stat().st_size if db_file.exists() else 0
+            if wal_file.exists():
+                total += wal_file.stat().st_size
+            if shm_file.exists():
+                total += shm_file.stat().st_size
+            return total
+
+        try:
+            # 1. Prune records older than retention_days (default: 180 days = 6 months)
+            cutoff_time = time.time() - (retention_days * 86400)
+            with self._lock, self._get_connection() as conn:
+                conn.execute("DELETE FROM telemetry_raw WHERE timestamp < ?", (cutoff_time,))
+                conn.commit()
+
+            # 2. Check total disk size against max_bytes (1.5 GB)
+            current_size = _total_size_bytes()
+            if current_size <= max_bytes:
+                return
+
+            target_size = int(max_bytes * 0.90)  # Prune to 90% threshold
+            with self._lock, self._get_connection() as conn:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+                # Prune in batches of 50,000 rows until under target size
+                while _total_size_bytes() > target_size:
+                    row = conn.execute(
+                        "SELECT timestamp FROM telemetry_raw ORDER BY timestamp ASC LIMIT 1 OFFSET 50000"
+                    ).fetchone()
+                    if not row:
+                        total_count = conn.execute("SELECT COUNT(*) FROM telemetry_raw").fetchone()[0]
+                        if total_count <= 1000:
+                            break
+                        row = conn.execute(
+                            f"SELECT timestamp FROM telemetry_raw ORDER BY timestamp ASC LIMIT 1 OFFSET {total_count // 2}"
+                        ).fetchone()
+                        if row:
+                            conn.execute("DELETE FROM telemetry_raw WHERE timestamp <= ?", (row[0],))
+                            conn.commit()
+                        break
+
+                    cutoff = row[0]
+                    conn.execute("DELETE FROM telemetry_raw WHERE timestamp <= ?", (cutoff,))
+                    conn.commit()
+                    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+                conn.execute("VACUUM")
+        except Exception as exc:
+            logger.error(f"Failed to enforce storage limit: {exc}")
+
+    def checkpoint(self) -> None:
+        """Checkpoints SQLite WAL journal to guarantee disk persistence."""
+        try:
+            with self._lock, self._get_connection() as conn:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except Exception as exc:
+            logger.warning(f"SQLite WAL checkpoint failed: {exc}")
+
+    def clear_all_history(self) -> None:
+        """Permanently deletes all historical telemetry and cycle samples from the database."""
+        try:
+            with self._lock, self._get_connection() as conn:
+                conn.execute("DELETE FROM telemetry_raw")
+                conn.execute("DELETE FROM telemetry_hourly")
+                conn.execute("DELETE FROM cycle_samples")
+                conn.execute("DELETE FROM cycles")
+                conn.commit()
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                conn.execute("VACUUM")
+        except Exception as exc:
+            logger.error(f"Failed to clear database history: {exc}")
 
     def aggregate_hourly_and_cleanup(self, retention_days: int = 7) -> None:
         """Rolls up raw telemetry older than retention_days into telemetry_hourly, then purges raw data."""
@@ -553,17 +713,89 @@ class TelemetryDatabase:
                 (cutoff_time,),
             )
             conn.execute("DELETE FROM telemetry_raw WHERE timestamp < ?", (cutoff_time,))
+            conn.commit()
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
 
 class TelemetryManager:
-    """Coordinates real-time in-memory caching and persistent storage for 12 motors."""
+    """Coordinates real-time in-memory caching and persistent storage for 12 motors.
+
+    Persistence is completely offloaded to a background worker thread to ensure
+    zero SQLite disk I/O, zero database locks, and zero pauses on the GUI thread.
+    Parameters (sampling_rate_hz, flush_interval_seconds, retention_days, max_storage_mb)
+    are dynamically loaded from ~/.config/robotarm/arms.yaml under monitoring.history_recording.
+    """
 
     def __init__(self, db_path: Optional[str] = None) -> None:
         self.db = TelemetryDatabase(db_path=db_path)
         self._lock = threading.RLock()
         self._cache: Dict[str, MotorTelemetrySample] = {}
-        self._pending_batch: List[MotorTelemetrySample] = []
+
+        # Default parameters from arms.yaml
+        self.sampling_rate_hz: float = 3.0
+        self.flush_interval_seconds: float = 300.0
+        self.retention_days: int = 180
+        self.max_storage_mb: int = 1500
+        self.max_storage_bytes: int = 1500 * 1024 * 1024
+        self._min_sample_interval: float = 1.0 / 3.0
+        self._last_sample_time: Dict[str, float] = {}
+
+        self._load_config_parameters()
+
+        self._uncommitted_samples: List[MotorTelemetrySample] = []
+        self._recording_enabled: bool = True
         self._last_flush_time = time.time()
+        self._running = True
+        self._flush_event = threading.Event()
+
+        # Dedicated background worker thread for non-blocking disk persistence
+        self._writer_thread = threading.Thread(
+            target=self._db_writer_loop,
+            name="TelemetryDBWriter",
+            daemon=True,
+        )
+        self._writer_thread.start()
+
+        # Auto-flush on process exit
+        import atexit
+        atexit.register(self.flush)
+
+    @property
+    def recording_enabled(self) -> bool:
+        with self._lock:
+            return self._recording_enabled
+
+    def set_recording_enabled(self, enabled: bool) -> None:
+        with self._lock:
+            self._recording_enabled = enabled
+            logger.info("Telemetry persistent recording %s", "enabled" if enabled else "paused")
+
+    def clear_history(self) -> None:
+        """Clears all uncommitted telemetry and clears the persistent database."""
+        with self._lock:
+            self._uncommitted_samples.clear()
+        self.db.clear_all_history()
+
+    @property
+    def _pending_batch(self) -> List[MotorTelemetrySample]:
+        with self._lock:
+            return list(self._uncommitted_samples)
+
+    def _load_config_parameters(self) -> None:
+        try:
+            from app.core.storage import StorageManager
+            cfg = StorageManager.load_config()
+            mon_cfg = cfg.get("monitoring", {})
+            rec_cfg = mon_cfg.get("history_recording", {})
+            self.sampling_rate_hz = float(rec_cfg.get("sampling_rate_hz", 3.0))
+            self.flush_interval_seconds = float(rec_cfg.get("flush_interval_seconds", 300.0))
+            self.retention_days = int(rec_cfg.get("retention_days", 180))
+            self.max_storage_mb = int(rec_cfg.get("max_storage_mb", 1500))
+        except Exception as exc:
+            logger.debug(f"Could not load history recording config from arms.yaml, using defaults: {exc}")
+
+        self.max_storage_bytes = self.max_storage_mb * 1024 * 1024
+        self._min_sample_interval = 1.0 / max(0.1, self.sampling_rate_hz)
 
     def _cache_key(self, arm: str, joint_id: int) -> str:
         return f"{arm}_{joint_id}"
@@ -579,7 +811,7 @@ class TelemetryManager:
         temperature_c: float = 30.0,
         lost_steps: int = 0,
     ) -> MotorTelemetrySample:
-        """Ingests live telemetry from an arm joint."""
+        """Ingests live telemetry from an arm joint (100% non-blocking)."""
         sample = MotorTelemetrySample(
             arm=arm,
             joint_id=joint_id,
@@ -590,29 +822,151 @@ class TelemetryManager:
             temperature_c=temperature_c,
             lost_steps=lost_steps,
         )
-        with self._lock:
-            self._cache[self._cache_key(arm, joint_id)] = sample
-            self._pending_batch.append(sample)
+        key = self._cache_key(arm, joint_id)
+        now = time.time()
 
-            # Auto-flush every 100 samples or every 2 seconds
-            if len(self._pending_batch) >= 100 or (time.time() - self._last_flush_time) >= 2.0:
-                self.flush()
+        with self._lock:
+            # 1. Update in-memory cache immediately for live number cards & health (10 Hz)
+            self._cache[key] = sample
+
+            # 2. Rate-limit persistent recording to configured sampling_rate_hz (default: 3 Hz)
+            if self._recording_enabled and (now - self._last_sample_time.get(key, 0.0)) >= self._min_sample_interval:
+                self._last_sample_time[key] = now
+                self._uncommitted_samples.append(sample)
 
         return sample
 
-    def flush(self) -> None:
-        """Flushes cached pending samples to SQLite database."""
-        with self._lock:
-            if not self._pending_batch:
-                return
-            batch = self._pending_batch
-            self._pending_batch = []
-            self._last_flush_time = time.time()
+    def _db_writer_loop(self) -> None:
+        """Background thread writing batched samples to SQLite every flush_interval_seconds."""
+        while self._running:
+            # Wait until flush interval expires or flush event is triggered
+            triggered = self._flush_event.wait(timeout=min(1.0, self.flush_interval_seconds))
+            if not self._running:
+                break
 
-        try:
-            self.db.insert_raw_batch(batch)
-        except Exception as exc:
-            logger.error(f"Failed to flush telemetry batch to SQLite: {exc}")
+            now = time.time()
+            should_flush = triggered or ((now - self._last_flush_time) >= self.flush_interval_seconds)
+            if should_flush:
+                if triggered:
+                    self._flush_event.clear()
+                self._last_flush_time = now
+
+                batch_to_write: List[MotorTelemetrySample] = []
+                with self._lock:
+                    if self._uncommitted_samples:
+                        batch_to_write = list(self._uncommitted_samples)
+                        self._uncommitted_samples.clear()
+
+                if batch_to_write:
+                    try:
+                        self.db.insert_raw_batch(batch_to_write)
+                        self.db.enforce_storage_limit(self.max_storage_bytes, self.retention_days)
+                    except Exception as exc:
+                        logger.error(f"Error writing telemetry batch in background: {exc}")
+
+    def flush(self) -> None:
+        """Flushes uncommitted samples to database immediately."""
+        batch_to_write: List[MotorTelemetrySample] = []
+        with self._lock:
+            if self._uncommitted_samples:
+                batch_to_write = list(self._uncommitted_samples)
+                self._uncommitted_samples.clear()
+
+        if batch_to_write:
+            try:
+                self.db.insert_raw_batch(batch_to_write)
+            except Exception as exc:
+                logger.error(f"Error flushing telemetry: {exc}")
+
+        self._flush_event.set()
+
+    def query_timeline(
+        self,
+        arm: str,
+        start_time: float,
+        end_time: float,
+        joint_id: Optional[int] = None,
+        metric: str = "current",
+        max_points: int = 150,
+    ) -> Tuple[List[float], List[float]]:
+        """Queries historical timeline from SQLite and merges uncommitted in-memory samples."""
+        x_vals, y_vals = self.db.query_history_timeline(
+            arm=arm,
+            start_time=start_time,
+            end_time=end_time,
+            joint_id=joint_id,
+            metric=metric,
+            max_points=max_points,
+        )
+
+        span = end_time - start_time
+        num_points = max(10, max_points)
+        bucket_s = span / float(num_points)
+        default_val = 25.0 if metric == "temperature" else 0.0
+
+        if not x_vals:
+            # If DB had no records in range, generate standard grid
+            if end_time <= start_time:
+                return [], []
+            x_vals = [(i * bucket_s) - span for i in range(num_points)]
+            y_vals = [default_val] * num_points
+            x_vals.append(0.0)
+            y_vals.append(default_val)
+        else:
+            num_points = len(x_vals) - 1
+            bucket_s = span / float(max(1, num_points))
+
+        # Merge uncommitted in-memory samples from _uncommitted_samples (without disk I/O)
+        with self._lock:
+            if self._uncommitted_samples:
+                if joint_id is not None:
+                    pending_buckets: Dict[int, List[float]] = {}
+                    for s in self._uncommitted_samples:
+                        if s.arm == arm and s.joint_id == joint_id and (start_time <= s.timestamp <= end_time):
+                            b_idx = min(num_points - 1, max(0, int((s.timestamp - start_time) / bucket_s)))
+                            if metric == "current":
+                                val = s.current_ma / 1000.0
+                            elif metric == "temperature":
+                                val = s.temperature_c
+                            else:
+                                val = s.power_w
+                            pending_buckets.setdefault(b_idx, []).append(val)
+
+                    for b_idx, vals in pending_buckets.items():
+                        y_vals[b_idx] = sum(vals) / len(vals)
+                    if (num_points - 1) in pending_buckets:
+                        y_vals[-1] = y_vals[num_points - 1]
+                else:
+                    # Total power: sum across all joints per bucket
+                    pwr_buckets: Dict[int, Dict[int, List[float]]] = {}
+                    for s in self._uncommitted_samples:
+                        if s.arm == arm and (start_time <= s.timestamp <= end_time):
+                            b_idx = min(num_points - 1, max(0, int((s.timestamp - start_time) / bucket_s)))
+                            pwr_buckets.setdefault(b_idx, {}).setdefault(s.joint_id, []).append(s.power_w)
+
+                    for b_idx, joint_map in pwr_buckets.items():
+                        bucket_total_pwr = sum(sum(vals) / len(vals) for vals in joint_map.values())
+                        y_vals[b_idx] = bucket_total_pwr
+                    if (num_points - 1) in pwr_buckets:
+                        y_vals[-1] = y_vals[num_points - 1]
+
+        return x_vals, y_vals
+
+    def get_latest_sample(self, arm: str, joint_id: int) -> Optional[MotorTelemetrySample]:
+        """Returns the most recent sample from in-memory cache."""
+        with self._lock:
+            return self._cache.get(self._cache_key(arm, joint_id))
+
+    def get_all_latest(self) -> Dict[str, MotorTelemetrySample]:
+        """Returns a snapshot of the latest samples for all 12 motors."""
+        with self._lock:
+            return dict(self._cache)
+
+    def get_overall_health(self) -> Tuple[SystemHealthStatus, str]:
+        """Evaluates health across all active joints in memory."""
+        with self._lock:
+            statuses = [s.health_status for s in self._cache.values()]
+        return evaluate_system_health(statuses)
 
     def get_latest_sample(self, arm: str, joint_id: int) -> Optional[MotorTelemetrySample]:
         """Returns the most recent sample from in-memory cache."""

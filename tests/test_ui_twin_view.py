@@ -91,3 +91,42 @@ def test_twin_view_external_rviz_toggle():
     mock_rviz_proc.terminate.assert_called_once()
     assert widget._ext_rviz_process is None
     assert widget.btn_ext_rviz.text() == "Launch External RViz2"
+
+
+def test_main_window_auto_starts_and_stops_ros2_workspace():
+    """Verifies MainWindow auto-starts ROS 2 on launch and stops it on button click or window close."""
+    from app.core.arm_link import FakeArmLink
+    from app.core.gate import CommandGate
+    from app.ui.main_window import MainWindow
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    arm_a = FakeArmLink("arm_a")
+    arm_b = FakeArmLink("arm_b")
+    gate = CommandGate(arm_links={"arm_a": arm_a, "arm_b": arm_b})
+
+    mock_proc = MagicMock()
+    mock_proc.pid = 54321
+    mock_proc.poll.return_value = None
+
+    with patch("subprocess.Popen", return_value=mock_proc):
+        win = MainWindow(gate=gate, arm_links={"arm_a": arm_a, "arm_b": arm_b}, auto_start_ros2=True)
+        app.processEvents()  # Execute QTimer.singleShot(0, ...)
+        assert win.twin_view._rviz_process is mock_proc
+        assert win.twin_view.btn_rviz.text() == "Stop ROS 2 Workspace"
+        assert "Active" in win.twin_view.lbl_status.text()
+
+        # 1. Stop via the Stop/Close ROS 2 Workspace button
+        with patch("os.killpg") as mock_killpg, patch("os.getpgid", return_value=54321):
+            win.twin_view.btn_rviz.click()
+            assert win.twin_view._rviz_process is None
+            assert win.twin_view.btn_rviz.text() == "Start ROS 2 Workspace"
+            mock_killpg.assert_called_once()
+
+        # 2. Restart and verify closing the program stops ROS 2 automatically
+        win.twin_view.btn_rviz.click()
+        assert win.twin_view._rviz_process is mock_proc
+        with patch("os.killpg") as mock_killpg_close, patch("os.getpgid", return_value=54321):
+            win.close()
+            assert win.twin_view._rviz_process is None
+            mock_killpg_close.assert_called_once()
+
