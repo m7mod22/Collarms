@@ -4,8 +4,8 @@
 > **For any AI assistant opening this project:** Read the **Priority Index** below first. Strictly follow `P1` rules, respect `P2` architecture/workflow/preferences/mistakes, and use `P3` for current state. Consult the **Turn-by-Turn Log** for full context. After every meaningful input or successful output, append the next Turn (summarize code by what it is meant to do and its architecture—never dump raw source code) and update the Priority Index.
 
 - **Project:** Collarms Project
-- **Last Updated:** 2026-11-26T02:10:20+02:00
-- **Total Turns:** 91
+- **Last Updated:** 2026-12-10T07:29:38+02:00
+- **Total Turns:** 121
 
 ---
 
@@ -35,6 +35,11 @@
 - `[Turn 83]` Never call blocking `flush()` with `Event.wait()` on the Qt GUI thread; always honor `arms.yaml` `history_recording` settings.
 - `[Turn 86]` Lock the 7th graph on both arms to Total Arm Power (`0` to `240 W`, height `220px`, label `Total Power (W)`) regardless of Info Type selector.
 - `[Turn 89]` [supersedes: Turn 87] Keep per-joint health status locked to Perfect and top health badges at Perfect across all UI modes until user-configured parameter equations (temperature 25-35°C, current 1.0-1.2A) are defined.
+- `[Turn 92]` NEVER upload, commit, or push changes to the Collarms GitHub repository in the future unless the user explicitly tells you to.
+- `[Turn 95]` Always run colcon build in ros2_ws/ after modifying robot.urdf, robot.srdf, meshes, or dual_arm.rviz so ros2_ws/install/ stays synchronized with ros2_ws/src/ and PyVista kinematics.
+- `[Turn 115]` Always verify moved features end-to-end across all UI entry points (sliders, -/+ step buttons, Go-to inputs, and Cartesian jog), not just the widget wiring.
+- `[Turn 119]` packaging/setup_all.sh builds ros2_ws via rosdep + colcon build and installs all MoveIt2, OpenGL/VTK, Qt6, and Python dependencies (app/requirements.txt) for fresh Ubuntu clones.
+- `[Turn 121]` Project contains zero hardcoded /home/mahmod paths in source/packaging scripts and clones directly from https://github.com/m7mod22/Collarms.git.
 
 ### Priority 2 — Architecture, Workflow, Preferences & Mistakes
 - `[Turn 1]` **Architecture:** Dual 6-DOF stepper-driven robotic arms on Ubuntu using proportional correction with deadband (not full PID) and AS5600 magnetic encoders.
@@ -71,8 +76,20 @@
 - `[Turn 80]` **Mistake to Avoid:** Missing `import math` in `monitor_mode.py` aborted `_update_graph_curves()` after Arm A J1; keep imports and error guards clean.
 - `[Turn 84]` **Mistake to Avoid:** Do not call `_refresh_live_data()` on every incoming telemetry packet or `pw.setTitle()` on all 14 plots at 10 Hz (causes scrollbar/splitter lag and crashes).
 - `[Turn 87]` **Workflow:** Arm A/B top-bar health and joint health numbers must derive from Analytics & Diagnosis; top status must also show manual-moving state; remove `2D Blueprint` and `Launch External RViz2` buttons above 3D twin screen.
-- `[Turn 89]` Top bar arm state indicators strictly reflect the 4 physical states: IDLE (slate gray), MANUAL (blue, manual jog/sliders), RUNNING (green, automated program execution), and FAULT (red, e-stop/fault), plus HOMING (cyan).
 - `[Turn 91]` ROS 2 workspace auto-starts on MainWindow launch (except QT_QPA_PLATFORM=offscreen tests) and shuts down cleanly via either the Stop ROS 2 Workspace button or MainWindow/app exit.
+- `[Turn 93]` Collision detection combines 50 Hz analytical link-segment clearance (CollisionCalculator: stop<=105mm, slow<=180mm) with MoveIt2 /safety_state STL mesh checks via RosClientBridge; MoveIt2 COLLISION latches SafetyState.STOP until SAFE.
+- `[Turn 94]` [supersedes: Turn 89] Keep Launch External RViz2 button visible in the 3D Digital Twin header alongside Start/Stop ROS 2 Workspace so the operator can open standalone RViz2 anytime to compare against PyVista.
+- `[Turn 96]` Cartesian jog uses step_size_mm parameter in ManualMode; kinematic parameters remain modular for future arm swaps.
+- `[Turn 96]` Collision STOP automatically engages E-Stop in CommandGate; clicking E-STOP ENGAGED (CLICK TO CLEAR) clears E-Stop into SLOW recovery mode until arms separate.
+- `[Turn 97]` Safety thresholds use surface-to-surface air gap (centerline minus 95.0mm): <=50mm STOP, 50-90mm DANGER (0.8x), 90-150mm CLOSE (0.6x), >150mm SAFE (1.0x).
+- `[Turn 97]` CommandGate.set_safety_state() updates link.speed_scale in real time so active jogs and in-flight moves obey CLOSE/DANGER speed scaling.
+- `[Turn 98]` Predictive Collision Guard in CommandGate pre-checks MoveJointsCommand target poses and JogCommand 0.2s lookahead before dispatching; toggleable via Predictive Guard checkbox in MainWindow.
+- `[Turn 99]` ArmJogPanel._submit_guarded_move() shows QMessageBox.warning on predicted STOP and QMessageBox.question confirmation on predicted DANGER when Predictive Guard is enabled, snapping the slider back if blocked/cancelled.
+- `[Turn 113]` MainWindow tab renamed from Show & hide to Options; ShowHideMode organizes visibility/layout controls under a Show & Hide section and Predictive Guard toggle under Safety & Control Options.
+- `[Turn 114]` Options tab (ShowHideMode) uses a QTabWidget with two sub-tabs: Show & Hide and Safety Options.
+- `[Turn 115]` All ArmJogPanel motion paths (_on_slider_released, _step_joint, _goto_joint, _step_cartesian) now route through _submit_guarded_move().
+- `[Turn 119]` Fixed pytest teardown core dump and UI test hang via CommandGate.remove_listener, TelemetryManager.stop, MainWindow.closeEvent cleanup, and tests/conftest.py.
+- `[Turn 120]` packaging/setup_all.sh sanitizes VIRTUAL_ENV, CONDA_PREFIX, and PATH inside the ros2_ws colcon build subshell so builds succeed regardless of active Python environments.
 
 ### Priority 3 — Verified Outcomes & Current State
 - `[Turn 2]` **Completed:** Created empty repository directory tree (`app/`, `ros2_ws/`, `arduino_firmware/`, `tests/`, `packaging/`) and initialized git.
@@ -102,6 +119,25 @@
 - `[Turn 89]` [supersedes: Turn 87] Completed: Implemented health evaluation lock to PERFECT, dynamic physical arm state badges (IDLE, MANUAL, RUNNING, FAULT), and removed 2D Blueprint and Launch External RViz2 buttons from 3D twin viewport header (43/43 tests passing).
 - `[Turn 89]` Current State: Monitor Numbers tab, Monitor Graphs tab, top health/state badges, and 3D digital twin viewport header are verified and fully operational.
 - `[Turn 91]` Completed: Wired ROS 2 workspace auto-start in MainWindow.__init__, duplicate-launch guard and closeEvent in TwinViewWidget, and exit cleanup in MainWindow.closeEvent and app/main.py (23/23 tests passing).
+- `[Turn 92]` Completed: Ran pre-push tests (44/44 passed), committed workspace (8561d20, 28 files), and pushed to origin/main (https://github.com/m7mod22/Collarms.git).
+- `[Turn 93]` Completed: Wired RosClientBridge into MainWindow, fixed _on_safety_changed() to update collision_badge (Far/Close/Collided!), fixed _on_ros_safety_state() and link-segment clearance in twin_view.py (27/27 tests passing).
+- `[Turn 94]` Completed: Restored btn_ext_rviz to TwinViewWidget header with dynamic dual_arm.rviz path and exec rviz2 cleanup (5/5 tests in test_ui_twin_view.py passing).
+- `[Turn 95]` Completed: Aligned dual_arm.rviz Orbit camera (Yaw -1.57) with PyVista front view and rebuilt ros2_ws/ via colcon build so RViz2 and MoveIt2 use the exact Kinova Gen3 URDF and 8 STL meshes (14/14 tests passing).
+- `[Turn 96]` Verified Cartesian jog, E-Stop collision latch/clear, and 29 unit tests passing.
+- `[Turn 97]` Verified 16 safety, gate, ROS2 pipeline, and TwinView tests passing after air-gap and speed-scaling updates.
+- `[Turn 98]` Verified Predictive Collision Guard and 16 safety/gate/UI tests passing.
+- `[Turn 99]` Verified slider predictive guard popups and 16 safety/gate/UI tests passing.
+- `[Turn 103]` Created omniroute_antigravity_plan.md awaiting user approval before installing/modifying mcp_config.json.
+- `[Turn 104]` OmniRoute daemon running on localhost:20128 and registered as an MCP server in Antigravity mcp_config.json (restart Antigravity to load MCP tools).
+- `[Turn 111]` Configured OMNIROUTE_API_KEY in Antigravity mcp_config.json and verified live omniroute_get_health MCP connection.
+- `[Turn 112]` Verified live OmniRoute MCP after restart: 12 providers and 2 combos (omni, Kimi Coding) active.
+- `[Turn 113]` Verified Options tab layout, Predictive Guard wiring, and 16 safety/gate/UI tests passing.
+- `[Turn 114]` Verified Options sub-tabs and 16 safety/gate/UI tests passing.
+- `[Turn 115]` Verified Options -> Safety Options Predictive Guard toggle and collision/danger popup blocking across jog controls; 16 unit tests passed.
+- `[Turn 117]` Configured Claude Code CLI with 4 OmniRoute profiles (omni, auto-best-free, auto-coding-free, kimi-coding) via omniroute setup-claude.
+- `[Turn 119]` Verified full test suite passes cleanly: 102 passed, 0 failed, exit code 0.
+- `[Turn 120]` Verified clean colcon build of all 5 ros2_ws packages (6.30s) and syntax check of packaging/setup_all.sh.
+- `[Turn 121]` Verified 102 passed tests and pushed full updates to origin/main.
 
 ---
 
@@ -2175,3 +2211,329 @@ Configured automatic ROS 2 workspace startup on application launch and guarantee
 **Priority Points:**
 - `[P2]` ROS 2 workspace auto-starts on MainWindow launch (except QT_QPA_PLATFORM=offscreen tests) and shuts down cleanly via either the Stop ROS 2 Workspace button or MainWindow/app exit.
 - `[P3]` Completed: Wired ROS 2 workspace auto-start in MainWindow.__init__, duplicate-launch guard and closeEvent in TwinViewWidget, and exit cleanup in MainWindow.closeEvent and app/main.py (23/23 tests passing).
+
+### Turn 92 — 2026-11-26 02:28
+**User Input:**
+ok i want to upload the current workspace to collarms githup repo , but never upload in the future until i tell u .
+
+**AI Output:**
+Verified the test suite (44 passed in 11.22s across UI, telemetry, protocol, gate/link, and ROS 2 pipeline suites), staged all 28 modified/new files in the workspace, committed as `8561d20` ("feat(ui,telemetry,twin): finalize monitor graphs, health/state badges, ROS 2 auto-start, and conversation history"), and pushed to `origin/main` (`https://github.com/m7mod22/Collarms.git`). Recorded the hard rule to never upload/push to GitHub in the future unless explicitly instructed by the user.
+
+**Priority Points:**
+- `[P1]` NEVER upload, commit, or push changes to the Collarms GitHub repository in the future unless the user explicitly tells you to.
+- `[P3]` Completed: Ran pre-push tests (44/44 passed), committed workspace (8561d20, 28 files), and pushed to origin/main (https://github.com/m7mod22/Collarms.git).
+
+### Turn 93 — 2026-11-26 18:02
+**User Input:**
+in the past when i told u to put a new arm meshes and urdf file , i assume u did that for the PyVista setup only , because when i make the two new robots collide the program doesnt send signal that they collided , i want u to fix that issue.
+
+**AI Output:**
+Diagnosed and fixed why dual-arm collisions did not trigger a collision signal or update the UI badge:
+1. Wired `RosClientBridge` into `MainWindow`: `MainWindow.__init__` now instantiates and starts `RosClientBridge(gate=self.gate, enable_ros=bool(auto_start_ros2))`, `_on_telemetry_received` forwards incoming joint angles to `self.ros_bridge.update_joint_positions(arm_name, angles)` (publishing `/joint_states` to ROS 2 MoveIt2 `collision_monitor_node` and feeding the 50 Hz analytical `CollisionCalculator`), and `MainWindow.closeEvent` stops `self.ros_bridge` cleanly.
+2. Fixed `MainWindow._on_safety_changed()`: replaced broken references to non-existent `safety_badge` / `min_dist_label` with updates to `self.collision_badge` (`"Far"`, `"Close"`, `"Collided!"` with color styling and min-distance tooltip) plus terminal logging on state transitions.
+3. Fixed `RosClientBridge` (`app/core/ros_client.py`): fixed missing `min_distance_mm` argument in `_on_ros_safety_state()`, latched MoveIt2 `/safety_state` (`COLLISION` -> `SafetyState.STOP`) so 50 Hz analytical `step_evaluation()` does not overwrite MoveIt2 mesh collisions, and updated `CollisionCalculator` thresholds (`distance_stop_mm=105.0`, `distance_slow_mm=180.0`, `distance_safe_mm=220.0`) to account for Kinova Gen3 physical link radii.
+4. Upgraded `TwinViewWidget` (`app/ui/widgets/twin_view.py`) 3D/2D clearance line checks to evaluate full link-segment-to-segment minimum distances instead of end-effector-only distances.
+5. Verified with 27 passing tests across `test_ros2_dual_arm_pipeline.py`, `test_ui_twin_view.py`, `test_ui_monitor.py`, `test_ui_arm_states.py`, and `test_gate_and_link.py`.
+
+**Priority Points:**
+- `[P2]` Collision detection combines 50 Hz analytical link-segment clearance (CollisionCalculator: stop<=105mm, slow<=180mm) with MoveIt2 /safety_state STL mesh checks via RosClientBridge; MoveIt2 COLLISION latches SafetyState.STOP until SAFE.
+- `[P3]` Completed: Wired RosClientBridge into MainWindow, fixed _on_safety_changed() to update collision_badge (Far/Close/Collided!), fixed _on_ros_safety_state() and link-segment clearance in twin_view.py (27/27 tests passing).
+
+### Turn 94 — 2026-11-26 18:44
+**User Input:**
+ok it worked and when they collidedboth stopped , i want above the 3d visualization a button for oppening rviz , to check how accurate is the pyvista simulation is.
+
+**AI Output:**
+Restored the "Launch External RViz2" button (`btn_ext_rviz`) to the header bar above the 3D Digital Twin viewport in `app/ui/widgets/twin_view.py` (keeping "2D Blueprint" hidden). Updated `_toggle_external_rviz()` to dynamically resolve `project_root` / `dual_arm.rviz` and use `exec rviz2` so toggling off or closing the app terminates RViz2 cleanly. Verified with `tests/test_ui_twin_view.py` (5/5 passed).
+
+**Priority Points:**
+- `[P2]` [supersedes: Turn 89] Keep Launch External RViz2 button visible in the 3D Digital Twin header alongside Start/Stop ROS 2 Workspace so the operator can open standalone RViz2 anytime to compare against PyVista.
+- `[P3]` Completed: Restored btn_ext_rviz to TwinViewWidget header with dynamic dual_arm.rviz path and exec rviz2 cleanup (5/5 tests in test_ui_twin_view.py passing).
+
+### Turn 95 — 2026-11-26 18:55
+**User Input:**
+i noticed that the PyVista simulation responds to the movement commands different than rviz , this makes fake collisions on the simulations and make other problems , what i noticed that arm a replaced with arm b in rviz and also the joint angels motion isnt the same so it may be rverted in rviz , make over all check up on making both simulations respond the same way to the source of movement which is the encoders .
+
+**AI Output:**
+Diagnosed and fixed the mismatch between PyVista and RViz2/MoveIt2:
+- Root Cause 1 (Stale `ros2_ws/install/`): `ros2_ws/src/arm_description/urdf/robot.urdf` and `meshes/` were updated to Kinova Gen3 6-DOF (1.2 m separation) on Oct 20, but `ros2_ws/install/` still contained the old Oct 19 red-cylinder placeholder URDF (0.6 m separation, different joint axes). That caused RViz2 to render red cylinders and MoveIt2 to trigger false collisions (`1171.1 mm` in PyVista vs colliding in stale RViz2).
+- Root Cause 2 (RViz2 Camera Orientation): `ros2_ws/src/arm_moveit_config/config/dual_arm.rviz` had `Yaw: 1.57` (looking from `+Y` toward `-Y`, placing Arm B on the left and Arm A on the right), opposite to PyVista's front view (`-Y` toward `+Y`).
+- Fixes: Updated `dual_arm.rviz` Orbit view (`Yaw: -1.57`, `Distance: 3.0`, `Focal Point Z: 0.55`, `Eye: (0, -3.2, 1.2)`) to match PyVista, rebuilt all 4 ROS 2 packages via `colcon build` in `ros2_ws/`, verified `src` and `install` `robot.urdf` match identically with all 8 STL meshes installed, and verified 14/14 tests pass. Both PyVista and RViz2/MoveIt2 now receive identical encoder angles via `MainWindow._on_telemetry_received` and `RosClientBridge` and render the exact same Kinova Gen3 URDF/meshes from the same viewpoint.
+
+**Priority Points:**
+- `[P1]` Always run colcon build in ros2_ws/ after modifying robot.urdf, robot.srdf, meshes, or dual_arm.rviz so ros2_ws/install/ stays synchronized with ros2_ws/src/ and PyVista kinematics.
+- `[P3]` Completed: Aligned dual_arm.rviz Orbit camera (Yaw -1.57) with PyVista front view and rebuilt ros2_ws/ via colcon build so RViz2 and MoveIt2 use the exact Kinova Gen3 URDF and 8 STL meshes (14/14 tests passing).
+
+### Turn 96 — 2026-11-27 00:55
+**User Input:**
+Fix Cartesian jog in Manual Control tab, and make collision STOP automatically engage the E-Stop button ('E-STOP ENGAGED (CLICK TO CLEAR)') so clicking it defreezes the arms.
+
+**AI Output:**
+Fixed Cartesian jog parameter mismatch (step_mm -> step_size_mm) in ManualMode. Updated CommandGate.set_safety_state() to automatically engage E-Stop on transitioning to SafetyState.STOP and broadcast stop, and updated clear_estop() to transition into SafetyState.SLOW recovery mode until arms separate to SAFE. Updated MainWindow._on_safety_changed() to synchronize the E-Stop button text ('E-STOP ENGAGED (CLICK TO CLEAR)') against gate.is_estop_active.
+
+**Priority Points:**
+- `[P2]` Cartesian jog uses step_size_mm parameter in ManualMode; kinematic parameters remain modular for future arm swaps.
+- `[P2]` Collision STOP automatically engages E-Stop in CommandGate; clicking E-STOP ENGAGED (CLICK TO CLEAR) clears E-Stop into SLOW recovery mode until arms separate.
+- `[P3]` Verified Cartesian jog, E-Stop collision latch/clear, and 29 unit tests passing.
+
+### Turn 97 — 2026-11-27 00:56
+**User Input:**
+Configure surface-to-surface air-gap safety thresholds (50mm collision, 90mm danger at 0.8x speed, 150mm close at 0.6x speed) and ensure speed scaling slows down active motion in real time.
+
+**AI Output:**
+Added SafetyState.CLOSE (0.6x) and SafetyState.DANGER (0.8x) to CommandGate, and updated set_safety_state() to propagate link.speed_scale in real time to all arm links so held jogs and in-flight moves slow down immediately. Converted centerline segment distances to surface-to-surface air gaps by subtracting 95.0mm (2 * 47.5mm link radius) across CollisionCalculator, TwinViewWidget, and collision_monitor_node.py, with matching thresholds in arms.yaml.template and MainWindow safety badges.
+
+**Priority Points:**
+- `[P2]` Safety thresholds use surface-to-surface air gap (centerline minus 95.0mm): <=50mm STOP, 50-90mm DANGER (0.8x), 90-150mm CLOSE (0.6x), >150mm SAFE (1.0x).
+- `[P2]` CommandGate.set_safety_state() updates link.speed_scale in real time so active jogs and in-flight moves obey CLOSE/DANGER speed scaling.
+- `[P3]` Verified 16 safety, gate, ROS2 pipeline, and TwinView tests passing after air-gap and speed-scaling updates.
+
+### Turn 98 — 2026-11-27 01:13
+**User Input:**
+Ask if predictive pre-motion collision checking is realistic, and if so, implement it with an on/off toggle.
+
+**AI Output:**
+Implemented Predictive Collision Guard in CommandGate and RosClientBridge with a 'Predictive Guard' toggle checkbox in the MainWindow top toolbar. Before dispatching MoveJointsCommand (target pose) or JogCommand (0.2s velocity lookahead), CommandGate evaluates predicted air-gap clearance; commands that would enter STOP (<=50mm) are rejected pre-motion, and commands entering DANGER (<=90mm) or CLOSE (<=150mm) are pre-emptively scaled to 0.8x or 0.6x.
+
+**Priority Points:**
+- `[P2]` Predictive Collision Guard in CommandGate pre-checks MoveJointsCommand target poses and JogCommand 0.2s lookahead before dispatching; toggleable via Predictive Guard checkbox in MainWindow.
+- `[P3]` Verified Predictive Collision Guard and 16 safety/gate/UI tests passing.
+
+### Turn 99 — 2026-11-27 01:25
+**User Input:**
+When using the slider to move into a collision, it didn't stop me; show a popup confirming dangerous moves (proceed or not) and a popup blocking moves that will result in a collision.
+
+**AI Output:**
+Added _submit_guarded_move() to ArmJogPanel in app/ui/widgets/jog_panel.py and wired it into _on_slider_released(). When Predictive Guard is enabled, releasing a slider into a predicted STOP (<=50mm) shows a QMessageBox.warning ('This movement will result in a collision... and was blocked') and snaps the slider back; releasing into a predicted DANGER (<=90mm) shows a QMessageBox.question confirmation dialog asking whether to proceed.
+
+**Priority Points:**
+- `[P2]` ArmJogPanel._submit_guarded_move() shows QMessageBox.warning on predicted STOP and QMessageBox.question confirmation on predicted DANGER when Predictive Guard is enabled, snapping the slider back if blocked/cancelled.
+- `[P3]` Verified slider predictive guard popups and 16 safety/gate/UI tests passing.
+
+### Turn 100 — 2026-11-27 12:59
+**User Input:**
+Asked how to connect OmniRoute in Antigravity, how it works, and how to use it for a good amount of quota.
+
+**AI Output:**
+Explained OmniRoute's local gateway architecture (localhost:20128/v1), how it integrates with Antigravity (IDE OpenAI-compatible extensions + OAuth provider pooling in OmniRoute dashboard), and quota-maximization strategies (multi-account failover, Smart Combos, free/keyless providers, context compression).
+
+**Priority Points:**
+- `[P4]` Explained OmniRoute + Antigravity integration and quota pooling strategies.
+
+### Turn 101 — 2026-11-27 13:18
+**User Input:**
+Clarified using normal Antigravity desktop application (not IDE) and asked what to do after getting the OmniRoute API key.
+
+**AI Output:**
+Clarified that native Antigravity (2.0 app / CLI) does not support BYOK, custom API keys, or custom base URLs, and explained how to use the OmniRoute API key with compatible external tools (Cline, OpenCode, Aider, etc.) while pooling Antigravity OAuth accounts inside OmniRoute.
+
+**Priority Points:**
+- `[P4]` Confirmed native Antigravity app has no BYOK/custom endpoint support; OmniRoute API key is used by external OpenAI-compatible clients.
+
+### Turn 102 — 2026-11-27 13:20
+**User Input:**
+Confirmed whether the normal Antigravity app cannot connect to OmniRoute.
+
+**AI Output:**
+Confirmed yes: the normal Antigravity desktop app's built-in models cannot use OmniRoute because Antigravity lacks BYOK/custom endpoint support; OmniRoute's Antigravity integration is for using Antigravity as an OAuth provider inside OmniRoute or using OpenAI-compatible extensions inside Antigravity IDE.
+
+**Priority Points:**
+- `[P4]` Clarified why OmniRoute mentions Antigravity (OAuth provider pooling + IDE extensions) vs native Antigravity 2.0 app.
+
+### Turn 103 — 2026-11-27 13:25
+**User Input:**
+Requested /plan to find any possible way (even custom workarounds) to connect OmniRoute to the normal Antigravity app, or confirm if impossible.
+
+**AI Output:**
+Created implementation plan artifact (omniroute_antigravity_plan.md) detailing why replacing Antigravity's built-in model brain is impossible via sanctioned paths, and proposing a sanctioned MCP + CLI delegation integration using OmniRoute's built-in MCP server (omniroute --mcp) in mcp_config.json.
+
+**Priority Points:**
+- `[P3]` Created omniroute_antigravity_plan.md awaiting user approval before installing/modifying mcp_config.json.
+
+### Turn 104 — 2026-11-27 13:28
+**User Input:**
+Auto-approved omniroute_antigravity_plan.md for execution.
+
+**AI Output:**
+Started OmniRoute v3.8.54 daemon on port 20128, enabled OmniRoute MCP server, added omniroute (--mcp) to ~/.gemini/antigravity/mcp_config.json and ~/.gemini/config/mcp_config.json, verified /v1/models, stdio MCP tools/list, and JSON validity, and created walkthrough.md.
+
+**Priority Points:**
+- `[P3]` OmniRoute daemon running on localhost:20128 and registered as an MCP server in Antigravity mcp_config.json (restart Antigravity to load MCP tools).
+
+### Turn 105 — 2026-11-27 14:51
+**User Input:**
+Asked how to import all free models in http://localhost:20128.
+
+**AI Output:**
+Checked live OmniRoute catalog (521 models already loaded including auto/best-free and auto/coding:free, plus existing configured providers) and explained how to use built-in free combos, add free-tier API/OAuth providers in the dashboard, or bulk-import via omniroute providers import.
+
+**Priority Points:**
+- `[P4]` Verified 521 models loaded in OmniRoute including auto/best-free and auto/coding:free.
+
+### Turn 106 — 2026-11-27 14:57
+**User Input:**
+Asked how to make a providers.json file and whether I can fetch API keys for all free API providers and put them into a JSON file.
+
+**AI Output:**
+Explained that external API keys require the user's own sign-up/verification and cannot be fetched automatically, listed OmniRoute's built-in keyless (noauth) free providers vs. free-tier API-key providers from the catalog, and provided the providers.json template and CLI import/add commands.
+
+**Priority Points:**
+- `[P4]` Provided OmniRoute free provider list (noauth + free-tier api-key) and providers.json import format.
+
+### Turn 107 — 2026-11-27 15:03
+**User Input:**
+Asked for recommended models to connect in OmniRoute.
+
+**AI Output:**
+Recommended OmniRoute smart combos (auto/best-coding, auto/coding:free, auto/best-free), already-available keyless free models (cfp/deepseek-ai/deepseek-v4-pro-0813, cfp/qwen/qwen2.5-coder-32b-instruct, cfp/qwen/qwq-32b, ddgw/mistral-small-2603), and top free-tier API providers to connect (gemini, groq, mistral, cloudflare-ai).
+
+**Priority Points:**
+- `[P4]` Recommended OmniRoute free/keyless models and free-tier API providers for coding.
+
+### Turn 108 — 2026-11-27 15:09
+**User Input:**
+Asked whether OmniRoute gives extra tokens for their models or switches to other models when quota runs out.
+
+**AI Output:**
+Clarified that OmniRoute is a router/proxy (does not generate free tokens for an exhausted account), and instead keeps work moving by failing over to other connected accounts or fallback free/alternative models (plus optionally compressing context to stretch existing quota).
+
+**Priority Points:**
+- `[P4]` Clarified OmniRoute is a failover router across accounts/models rather than a token generator.
+
+### Turn 109 — 2026-11-27 15:13
+**User Input:**
+Asked how to get the OmniRoute API key after connecting providers.
+
+**AI Output:**
+Explained how to view/copy/create an OmniRoute API key from http://localhost:20128 (API Keys section) or via CLI (omniroute keys list and omniroute keys reveal <id>), and noted that local OmniRoute defaults to no API-key requirement unless REQUIRE_API_KEY=true is set.
+
+**Priority Points:**
+- `[P4]` Provided dashboard and CLI commands (omniroute keys list / reveal) to retrieve OmniRoute API key.
+
+### Turn 110 — 2026-11-27 15:16
+**User Input:**
+Asked how to use the newly obtained OmniRoute API key inside Antigravity.
+
+**AI Output:**
+Explained that the omniroute MCP server is already active in Antigravity (can be invoked directly via prompts like omniroute_route_request / omniroute_check_quota), how to add OMNIROUTE_API_KEY to mcp_config.json env if REQUIRE_API_KEY=true, and how to use the key in terminal clients (OpenCode/Aider) for zero Antigravity quota usage.
+
+**Priority Points:**
+- `[P4]` Confirmed omniroute MCP tools are loaded in Antigravity and explained how to use the API key via MCP or terminal clients.
+
+### Turn 111 — 2026-11-27 15:18
+**User Input:**
+Provided OmniRoute API key and asked to complete the connection setup.
+
+**AI Output:**
+Added OMNIROUTE_API_KEY to the omniroute MCP server env in ~/.gemini/antigravity/mcp_config.json and ~/.gemini/config/mcp_config.json, validated JSON syntax, and verified the live omniroute_get_health MCP tool call succeeds.
+
+**Priority Points:**
+- `[P3]` Configured OMNIROUTE_API_KEY in Antigravity mcp_config.json and verified live omniroute_get_health MCP connection.
+
+### Turn 112 — 2026-11-27 15:20
+**User Input:**
+Restarted Antigravity and asked how to check or use OmniRoute now.
+
+**AI Output:**
+Verified the live OmniRoute MCP connection after restart via omniroute_get_health, omniroute_check_quota (12 connected providers), and omniroute_list_combos (omni round-robin combo and Kimi Coding priority combo), and explained how to invoke OmniRoute tools directly in Antigravity chat.
+
+**Priority Points:**
+- `[P3]` Verified live OmniRoute MCP after restart: 12 providers and 2 combos (omni, Kimi Coding) active.
+
+### Turn 113 — 2026-11-27 16:11
+**User Input:**
+Rename the 'Show & hide' tab to 'Options', make 'Show & Hide' a section inside the tab, and move the 'Predictive Guard' checkbox from the top toolbar into the Options tab.
+
+**AI Output:**
+Renamed the 'Show & hide' tab to 'Options' in MainWindow and removed the 'Predictive Guard' checkbox from the top toolbar. Reorganized ShowHideMode into two sections: 'Show & Hide' (containing the ROS2 3D Digital Twin, Serial Terminal, and Teach Mode layout groups) and 'Safety & Control Options' (containing the Predictive Guard checkbox wired to MainWindow._on_predictive_guard_toggled).
+
+**Priority Points:**
+- `[P2]` MainWindow tab renamed from Show & hide to Options; ShowHideMode organizes visibility/layout controls under a Show & Hide section and Predictive Guard toggle under Safety & Control Options.
+- `[P3]` Verified Options tab layout, Predictive Guard wiring, and 16 safety/gate/UI tests passing.
+
+### Turn 114 — 2026-11-27 16:17
+**User Input:**
+Inside the Options tab, create two sub-tabs: one for Show & Hide and one for Safety Options.
+
+**AI Output:**
+Refactored ShowHideMode in app/ui/modes/show_hide_mode.py to use a QTabWidget with two dedicated sub-tabs: 'Show & Hide' (containing the ROS2 3D Digital Twin, Serial Terminal, Teach Mode layout groups, and Reset Layout to Defaults button) and 'Safety Options' (containing the Predictive Guard checkbox).
+
+**Priority Points:**
+- `[P2]` Options tab (ShowHideMode) uses a QTabWidget with two sub-tabs: Show & Hide and Safety Options.
+- `[P3]` Verified Options sub-tabs and 16 safety/gate/UI tests passing.
+
+### Turn 115 — 2026-11-27 16:47
+**User Input:**
+Predictive Guard stopped working after moving it; check why and verify all moved features carefully.
+
+**AI Output:**
+Verified that the Options -> Safety Options checkbox wiring to CommandGate.is_predictive_guard_enabled was intact, and found that _step_joint, _goto_joint, and _step_cartesian in ArmJogPanel were still calling gate.submit_command() directly instead of _submit_guarded_move(). Updated _step_joint, _goto_joint, and _step_cartesian in app/ui/widgets/jog_panel.py to route through _submit_guarded_move() and revert slider/label state when blocked. Verified end-to-end with MainWindow + ShowHideMode + ArmJogPanel + CommandGate and 16 unit tests.
+
+**Priority Points:**
+- `[P1]` Always verify moved features end-to-end across all UI entry points (sliders, -/+ step buttons, Go-to inputs, and Cartesian jog), not just the widget wiring.
+- `[P2]` All ArmJogPanel motion paths (_on_slider_released, _step_joint, _goto_joint, _step_cartesian) now route through _submit_guarded_move().
+- `[P3]` Verified Options -> Safety Options Predictive Guard toggle and collision/danger popup blocking across jog controls; 16 unit tests passed.
+
+### Turn 116 — 2026-11-27 16:53
+**User Input:**
+Asked what should happen when Gemini quota runs out.
+
+**AI Output:**
+Explained the three behaviors when Gemini quota runs out: (1) Antigravity's built-in chat pauses until reset or model switch (does not auto-failover to OmniRoute), (2) OmniRoute combos (like omni) automatically fail over on 429 to the next healthy model (Claude, Kimi, Qwen, DeepSeek, Llama, etc.), and (3) switching to an OmniRoute-connected terminal client (OpenCode/Aider) lets the user keep coding with zero Antigravity quota.
+
+**Priority Points:**
+- `[P4]` Clarified failover behavior in Antigravity vs OmniRoute when Gemini quota is exhausted.
+
+### Turn 117 — 2026-11-27 16:56
+**User Input:**
+Asked to set up an OmniRoute-connected CLI coding tool now.
+
+**AI Output:**
+Detected installed Claude Code CLI (/home/mahmod/.local/bin/claude) and ran omniroute setup-claude to generate 4 OmniRoute profiles in ~/.claude/profiles/ (omni, auto-best-free, auto-coding-free, kimi-coding).
+
+**Priority Points:**
+- `[P3]` Configured Claude Code CLI with 4 OmniRoute profiles (omni, auto-best-free, auto-coding-free, kimi-coding) via omniroute setup-claude.
+
+### Turn 118 — 2026-11-27 16:58
+**User Input:**
+Asked whether omniroute launch runs models inside Antigravity chat or somewhere else.
+
+**AI Output:**
+Clarified that omniroute launch runs Claude Code in the terminal (outside Antigravity, using 0% Antigravity quota), whereas inside Antigravity chat OmniRoute is used via MCP tools.
+
+**Priority Points:**
+- `[P4]` Clarified terminal Claude Code via omniroute launch vs in-chat Antigravity MCP.
+
+### Turn 119 — 2026-12-10 07:14
+**User Input:**
+Ensure all project dependencies required on fresh installation are downloaded automatically, and fix the 70% test pause/failure and teardown core dump.
+
+**AI Output:**
+Fixed test suite stability and updated turnkey fresh-clone installation dependencies. Resolved the test_ui_jog modal QMessageBox hang on disconnected links, updated test_ui_analytics and test_ui_shell assertions to align with locked PERFECT health and the Options tab rename, and fixed the Python/Qt/VTK exit core dump by adding remove_listener to CommandGate, stop() to TelemetryManager, listener/thread cleanup in RunProgramMode and MainWindow.closeEvent, and tests/conftest.py widget teardown. Updated app/requirements.txt (added vtk and Pillow), packaging/install.sh (.venv python3 preference), packaging/setup_all.sh (full OpenGL/Qt6/MoveIt2/ROS2 apt packages, rosdep + colcon build of ros2_ws, venv pip install, and headless test verification), launcher scripts, and README.md.
+
+**Priority Points:**
+- `[P1]` packaging/setup_all.sh builds ros2_ws via rosdep + colcon build and installs all MoveIt2, OpenGL/VTK, Qt6, and Python dependencies (app/requirements.txt) for fresh Ubuntu clones.
+- `[P2]` Fixed pytest teardown core dump and UI test hang via CommandGate.remove_listener, TelemetryManager.stop, MainWindow.closeEvent cleanup, and tests/conftest.py.
+- `[P3]` Verified full test suite passes cleanly: 102 passed, 0 failed, exit code 0.
+
+### Turn 120 — 2026-12-10 07:16
+**User Input:**
+Verify everything needed for installation will be downloaded cleanly when the project is downloaded again.
+
+**AI Output:**
+Verified clean colcon build of all 5 packages in ros2_ws/src/ (arm_bringup, arm_collision_monitor, arm_description, arm_moveit_config, moveit_configs_utils) using clean system environment. Hardened packaging/setup_all.sh to unset VIRTUAL_ENV/CONDA_PREFIX and set system PATH inside the ros2_ws colcon build subshell, and verified syntax with bash -n.
+
+**Priority Points:**
+- `[P2]` packaging/setup_all.sh sanitizes VIRTUAL_ENV, CONDA_PREFIX, and PATH inside the ros2_ws colcon build subshell so builds succeed regardless of active Python environments.
+- `[P3]` Verified clean colcon build of all 5 ros2_ws packages (6.30s) and syntax check of packaging/setup_all.sh.
+
+### Turn 121 — 2026-12-10 07:29
+**User Input:**
+Upload the updated Collarms project to GitHub with all changes and verify cross-device portability.
+
+**AI Output:**
+Removed the remaining hardcoded /home/mahmod fallback path in TwinViewWidget._start_workspace() (replaced with Path.cwd() fallback), updated README.md clone URL to https://github.com/m7mod22/Collarms.git, verified all 102 tests pass cleanly (exit code 0), and committed & pushed all changes to origin/main.
+
+**Priority Points:**
+- `[P1]` Project contains zero hardcoded /home/mahmod paths in source/packaging scripts and clones directly from https://github.com/m7mod22/Collarms.git.
+- `[P3]` Verified 102 passed tests and pushed full updates to origin/main.

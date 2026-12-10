@@ -60,10 +60,10 @@ def test_analytics_telemetry_and_health_rollup(qapp, fake_context):
     mode.cards_a[0].update_sample(sample_a)
     mode._refresh_summary()
 
-    # Joint card should be FAULTY
-    assert mode.cards_a[0].lbl_health.text() == "FAULTY"
-    # Overall system status rolls up to CRITICAL
-    assert mode.lbl_sys_status.text() == "CRITICAL"
+    # Per-joint and system health remain locked to PERFECT / OPTIMAL until custom equations are configured
+    assert mode.cards_a[0].lbl_health.text() == "PERFECT"
+    assert mode.lbl_sys_status.text() == "OPTIMAL"
+    assert mode.cards_a[0].val_temp.text() == "85.0 °C"
 
 
 def test_analytics_self_test_and_clear(qapp, fake_context):

@@ -46,6 +46,7 @@ from app.core.protocol import (
     StatusResponse,
     StopCommand,
 )
+from app.core.ros_client import RosClientBridge
 from app.core.telemetry import SystemHealthStatus, evaluate_system_health
 
 logger = logging.getLogger(__name__)
@@ -67,12 +68,14 @@ class MainWindow(QMainWindow):
         arm_links: Dict[str, BaseArmLink],
         parent: Optional[QWidget] = None,
         auto_start_ros2: Optional[bool] = None,
+        ros_bridge: Optional[RosClientBridge] = None,
     ) -> None:
         super().__init__(parent)
         self.gate = gate
         self.arm_links = arm_links
 
-        self.signals = BridgeSignals()
+        self._closing = False
+        self.signals = BridgeSignals(self)
         self._init_backend_hooks()
 
         self.setWindowTitle("Collarms")
@@ -94,6 +97,13 @@ class MainWindow(QMainWindow):
 
         if auto_start_ros2 is None:
             auto_start_ros2 = os.environ.get("QT_QPA_PLATFORM") != "offscreen"
+
+        self.ros_bridge = ros_bridge or RosClientBridge(
+            gate=self.gate,
+            enable_ros=bool(auto_start_ros2),
+        )
+        self.ros_bridge.start()
+
         if auto_start_ros2 and hasattr(self, "twin_view"):
             QTimer.singleShot(0, self.twin_view._start_workspace)
 
@@ -104,14 +114,28 @@ class MainWindow(QMainWindow):
     def _init_backend_hooks(self) -> None:
         """Connect gate and arm link callbacks to Qt signals."""
         def on_gate_change(state: SafetyState, estop: bool, min_dist: float) -> None:
-            self.signals.safety_changed.emit(state.value, estop, min_dist)
+            if not getattr(self, "_closing", False):
+                try:
+                    self.signals.safety_changed.emit(state.value, estop, min_dist)
+                except RuntimeError:
+                    pass
 
+        self._gate_listener = on_gate_change
         self.gate.add_listener(on_gate_change)
 
+        self._link_listeners = []
         for arm_name, link in self.arm_links.items():
             def make_handler(name: str):
-                return lambda resp: self.signals.telemetry_received.emit(name, resp)
-            link.add_listener(make_handler(arm_name))
+                def handler(resp):
+                    if not getattr(self, "_closing", False):
+                        try:
+                            self.signals.telemetry_received.emit(name, resp)
+                        except RuntimeError:
+                            pass
+                return handler
+            h = make_handler(arm_name)
+            self._link_listeners.append((link, h))
+            link.add_listener(h)
 
     # --------------------------------------------------------------------------
     # UI Layout Construction
@@ -294,7 +318,7 @@ class MainWindow(QMainWindow):
         self.analytics_mode = AnalyticsMode(gate=self.gate, arm_links=self.arm_links, parent=self)
         self.mode_tabs.addTab(self.analytics_mode, "Analytics and diagnosis")
         self.show_hide_mode = ShowHideMode(main_window=self, parent=self)
-        self.mode_tabs.addTab(self.show_hide_mode, "Show & hide")
+        self.mode_tabs.addTab(self.show_hide_mode, "Options")
 
         self.mode_tabs.currentChanged.connect(self._on_mode_tab_changed)
 
@@ -408,34 +432,50 @@ class MainWindow(QMainWindow):
             self.gate.clear_estop()
             self._log_message("[SAFETY] Emergency Stop released by operator.")
 
+    @Slot(bool)
+    def _on_predictive_guard_toggled(self, checked: bool) -> None:
+        self.gate.set_predictive_guard(checked)
+        self._log_message(f"[GATE] Predictive Collision Guard {'ENABLED' if checked else 'DISABLED'}.")
+
     @Slot(str, bool, float)
     def _on_safety_changed(self, state: str, estop: bool, min_dist: float) -> None:
-        # Update badge
-        self.safety_badge.setText(state)
-        if state == "SAFE":
-            self.safety_badge.setObjectName("safetyBadgeSafe")
         old_state = getattr(self, "_last_safety_state", None)
-        if state != old_state:
-            self._last_safety_state = state
-            self.safety_badge.setText(f"Safety: {state}")
-            if state == "OK":
-                self.safety_badge.setObjectName("safetyBadgeOk")
-            elif state == "SLOW":
-                self.safety_badge.setObjectName("safetyBadgeSlow")
+        norm_state = str(state).upper().strip()
+
+        if hasattr(self, "collision_badge") and self.collision_badge is not None:
+            if estop or norm_state == "STOP":
+                target_text = "Collided!"
+                style = "background-color: #742a2a; color: #f56565; border: 1px solid #e53e3e; border-radius: 6px; padding: 4px 10px; font-weight: 700; font-size: 11px;"
+            elif norm_state == "DANGER":
+                target_text = "Danger"
+                style = "background-color: #9c4221; color: #f6ad55; border: 1px solid #dd6b20; border-radius: 6px; padding: 4px 10px; font-weight: 700; font-size: 11px;"
+            elif norm_state in ("CLOSE", "SLOW"):
+                target_text = "Close"
+                style = "background-color: #744210; color: #ecc94b; border: 1px solid #d69e2e; border-radius: 6px; padding: 4px 10px; font-weight: 700; font-size: 11px;"
             else:
-                self.safety_badge.setObjectName("safetyBadgeStop")
+                target_text = "Far"
+                style = "background-color: #22543d; color: #68d391; border: 1px solid #38a169; border-radius: 6px; padding: 4px 10px; font-weight: 700; font-size: 11px;"
 
-            # Force style re-polish only on state transition
-            self.safety_badge.style().unpolish(self.safety_badge)
-            self.safety_badge.style().polish(self.safety_badge)
+            if self.collision_badge.text() != target_text:
+                self.collision_badge.setText(target_text)
+                self.collision_badge.setStyleSheet(style)
+            self.collision_badge.setToolTip(f"Safety: {norm_state} | Min inter-arm distance: {min_dist:.1f} mm")
 
-        self.min_dist_label.setText(f"Min Distance: {min_dist:.1f} mm")
+        if norm_state != old_state:
+            self._last_safety_state = norm_state
+            if norm_state == "STOP":
+                self._log_message(f"[COLLISION] Inter-arm collision detected! (Min distance: {min_dist:.1f} mm) — Motion halted.")
+            elif norm_state == "DANGER":
+                self._log_message(f"[COLLISION] Arms in danger zone (Min distance: {min_dist:.1f} mm) — Speed scaled to 80%.")
+            elif norm_state in ("CLOSE", "SLOW"):
+                self._log_message(f"[COLLISION] Arms close (Min distance: {min_dist:.1f} mm) — Speed scaled to 60%.")
 
-        # Update E-Stop button state if triggered externally
-        if estop != self.estop_btn.isChecked():
-            self.estop_btn.setChecked(estop)
+        # Update E-Stop button state against authoritative gate state (prevents stale queued signals re-checking a cleared E-Stop)
+        actual_estop = self.gate.is_estop_active
+        if actual_estop != self.estop_btn.isChecked():
+            self.estop_btn.setChecked(actual_estop)
             self.estop_btn.setText(
-                "E-STOP ENGAGED (CLICK TO CLEAR)" if estop else "EMERGENCY STOP"
+                "E-STOP ENGAGED (CLICK TO CLEAR)" if actual_estop else "EMERGENCY STOP"
             )
 
     @Slot(str, object)
@@ -480,6 +520,9 @@ class MainWindow(QMainWindow):
                 self._update_arm_state_badge(arm_name, link.state)
 
             angles = response.encoder_angles_deg or response.stepper_angles_deg
+            if hasattr(self, "ros_bridge") and self.ros_bridge is not None and angles:
+                self.ros_bridge.update_joint_positions(arm_name, angles)
+
             manual_widget = getattr(self, "manual_jog_mode", getattr(self, "manual_mode", None))
             if manual_widget and hasattr(manual_widget, "on_telemetry"):
                 manual_widget.on_telemetry(arm_name, angles)
@@ -650,16 +693,37 @@ class MainWindow(QMainWindow):
             self.terminal_panel.set_layout_mode(self.terminal_preference)
 
     def closeEvent(self, event) -> None:
-        """Ensures ROS 2 workspace is stopped and pending telemetry is flushed before exit."""
+        """Ensures ROS 2 bridge/workspace, listeners, timers, and telemetry are stopped before exit."""
+        self._closing = True
+        try:
+            if hasattr(self, "_gate_listener"):
+                self.gate.remove_listener(self._gate_listener)
+            for link, handler in getattr(self, "_link_listeners", []):
+                link.remove_listener(handler)
+        except Exception:
+            pass
+        try:
+            if hasattr(self, "run_program_mode") and hasattr(self.run_program_mode, "cleanup"):
+                self.run_program_mode.cleanup()
+        except Exception:
+            pass
+        try:
+            if hasattr(self, "ros_bridge") and self.ros_bridge is not None:
+                self.ros_bridge.stop()
+        except Exception as exc:
+            logger.warning(f"Error stopping RosClientBridge during closeEvent: {exc}")
         try:
             if hasattr(self, "twin_view"):
-                self.twin_view._stop_workspace()
+                self.twin_view.close()
         except Exception as exc:
             logger.warning(f"Error stopping ROS 2 workspace during closeEvent: {exc}")
         try:
-            if hasattr(self, "monitor_mode") and hasattr(self.monitor_mode, "manager"):
-                self.monitor_mode.manager.flush()
-                self.monitor_mode.db.checkpoint()
+            if hasattr(self, "monitor_mode"):
+                if hasattr(self.monitor_mode, "_ui_timer"):
+                    self.monitor_mode._ui_timer.stop()
+                if hasattr(self.monitor_mode, "manager"):
+                    self.monitor_mode.manager.stop()
+                    self.monitor_mode.db.checkpoint()
         except Exception as exc:
             logger.warning(f"Error during closeEvent telemetry flush: {exc}")
         super().closeEvent(event)

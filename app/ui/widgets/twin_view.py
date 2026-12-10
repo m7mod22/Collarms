@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
 from app.core.arm_link import BaseArmLink
 from app.core.gate import CommandGate
 from app.core.kinematics import ArmKinematicParams, ArmKinematics, CartesianPose, JointPose
+from app.core.ros_client import distance_between_segments
 from app.core.telemetry import MotorTelemetrySample
 
 logger = logging.getLogger(__name__)
@@ -236,13 +237,23 @@ class PyVistaTwinViewport(QWidget):
 
             ee_a = pts_a[-1]
             ee_b = pts_b[-1]
-            dist = float(np.linalg.norm(ee_a - ee_b))
+            min_dist = float("inf")
+            for i in range(1, len(pts_a) - 1):
+                for j in range(1, len(pts_b) - 1):
+                    d = distance_between_segments(pts_a[i], pts_a[i + 1], pts_b[j], pts_b[j + 1])
+                    if d < min_dist:
+                        min_dist = d
+            raw_dist = min_dist if min_dist < float("inf") else float(np.linalg.norm(ee_a - ee_b))
+            dist = max(0.0, raw_dist - 95.0)
             self.clearance_mm = dist
 
-            if dist < 60.0:
-                status = "Almost collided"
+            if dist <= 50.0:
+                status = "Collided!"
                 color = "#f56565"
-            elif dist < 150.0:
+            elif dist <= 90.0:
+                status = "Danger"
+                color = "#ed8936"
+            elif dist <= 150.0:
                 status = "Close"
                 color = "#ecc94b"
             else:
@@ -312,17 +323,21 @@ class TwinCanvas(QWidget):
 
     def _recompute_clearance(self) -> None:
         try:
-            pose_a = self.kin_a.forward_kinematics(self.angles_a, frame="cell")
-            pose_b = self.kin_b.forward_kinematics(self.angles_b, frame="cell")
-            dist_mm = math.sqrt(
-                (pose_a.x - pose_b.x) ** 2 +
-                (pose_a.y - pose_b.y) ** 2 +
-                (pose_a.z - pose_b.z) ** 2
-            )
-            self.clearance_mm = dist_mm
-            if self.clearance_mm < 60.0:
+            t_base_a = self.kin_a.params.base_matrix()
+            t_base_b = self.kin_b.params.base_matrix()
+            pts_a = [(t_base_a @ t)[:3, 3] for t in self.kin_a.forward_kinematics_transforms(self.angles_a)]
+            pts_b = [(t_base_b @ t)[:3, 3] for t in self.kin_b.forward_kinematics_transforms(self.angles_b)]
+
+            min_dist = float("inf")
+            for i in range(1, len(pts_a) - 1):
+                for j in range(1, len(pts_b) - 1):
+                    d = distance_between_segments(pts_a[i], pts_a[i + 1], pts_b[j], pts_b[j + 1])
+                    if d < min_dist:
+                        min_dist = d
+            self.clearance_mm = min_dist if min_dist < float("inf") else 1200.0
+            if self.clearance_mm <= 105.0:
                 self.collision_status = "Almost collided"
-            elif self.clearance_mm < 150.0:
+            elif self.clearance_mm <= 180.0:
                 self.collision_status = "Close"
             else:
                 self.collision_status = "Far"
@@ -515,14 +530,14 @@ class TwinViewWidget(QWidget):
         self.btn_view_2d.clicked.connect(lambda: self._set_view_mode("2d"))
         self.btn_view_2d.hide()
 
-        # External RViz Companion Launcher Button (retained for headless management, removed from 3D viewport header)
+        # External RViz Companion Launcher Button
         self.btn_ext_rviz = QPushButton("Launch External RViz2")
         self.btn_ext_rviz.setToolTip("Open full standalone RViz2 desktop window with MoveIt planning panels")
         self.btn_ext_rviz.setStyleSheet(
-            "padding: 3px 8px; font-size: 11px; background-color: #2d3748; color: #cbd5e0; border-radius: 3px;"
+            "padding: 4px 10px; font-size: 11px; font-weight: 700; background-color: #2d3748; color: #e2e8f0; border-radius: 4px;"
         )
         self.btn_ext_rviz.clicked.connect(self._toggle_external_rviz)
-        self.btn_ext_rviz.hide()
+        header.addWidget(self.btn_ext_rviz)
 
         # Workspace Launch/Stop Action Button
         self.btn_rviz = QPushButton("Start ROS 2 Workspace")
@@ -687,7 +702,7 @@ class TwinViewWidget(QWidget):
         project_root = Path(__file__).resolve().parents[3]
         launch_script = project_root / "scripts" / "launch_workspace.sh"
         if not launch_script.is_file():
-            launch_script = Path("/home/mahmod/Collarms Project/scripts/launch_workspace.sh")
+            launch_script = Path.cwd() / "scripts" / "launch_workspace.sh"
 
         log_path = "/tmp/collarms_ros2_launch.log"
         try:
@@ -738,16 +753,20 @@ class TwinViewWidget(QWidget):
             )
             return
 
+        project_root = Path(__file__).resolve().parents[3]
+        ws_dir = project_root / "ros2_ws"
+        rviz_cfg = ws_dir / "install" / "arm_moveit_config" / "share" / "arm_moveit_config" / "config" / "dual_arm.rviz"
         cmd = (
-            "source /opt/ros/jazzy/setup.bash && "
-            "source '/home/mahmod/Collarms Project/ros2_ws/install/setup.bash' && "
-            "rviz2 -d '/home/mahmod/Collarms Project/ros2_ws/install/arm_moveit_config/share/arm_moveit_config/config/dual_arm.rviz'"
+            "if [ -f /opt/ros/jazzy/setup.bash ]; then source /opt/ros/jazzy/setup.bash; "
+            "elif [ -f /opt/ros/humble/setup.bash ]; then source /opt/ros/humble/setup.bash; fi && "
+            f"source '{ws_dir}/install/setup.bash' && "
+            f"exec rviz2 -d '{rviz_cfg}'"
         )
         try:
             self._ext_rviz_process = subprocess.Popen(["bash", "-c", cmd])
             self.btn_ext_rviz.setText("Close External RViz2")
             self.btn_ext_rviz.setStyleSheet(
-                "padding: 3px 8px; font-size: 11px; background-color: #742a2a; color: white; border-radius: 3px;"
+                "padding: 4px 10px; font-size: 11px; font-weight: 700; background-color: #742a2a; color: white; border-radius: 4px;"
             )
             logger.info("External RViz2 window launched cleanly as standalone process.")
         except Exception as exc:

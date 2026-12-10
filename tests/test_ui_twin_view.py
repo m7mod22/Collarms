@@ -20,6 +20,8 @@ def test_twin_view_widget_initialization():
     assert widget._ext_rviz_process is None
     assert widget.btn_rviz.text() == "Start ROS 2 Workspace"
     assert widget.btn_ext_rviz.text() == "Launch External RViz2"
+    assert not widget.btn_ext_rviz.isHidden()
+    assert widget.btn_view_2d.isHidden()
     assert widget.stack.currentIndex() == 0  # 3D Viewport mounted by default
 
     # Switch to 2D view

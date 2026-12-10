@@ -84,24 +84,24 @@ Visualization Manager:
   Views:
     Current:
       Class: rviz_default_plugins/Orbit
-      Distance: 1.5
+      Distance: 3.0
       Eye:
         X: 0.0
-        Y: -1.2
-        Z: 0.8
+        Y: -3.2
+        Z: 1.2
       Focal Point:
         X: 0.0
         Y: 0.0
-        Z: 0.3
+        Z: 0.55
       Focal Shape Fixed Size: true
       Focal Shape Size: 0.05
       Invert Z Axis: false
       Name: Current View
       Near Clip Distance: 0.01
-      Pitch: 0.45
+      Pitch: 0.25
       Target Frame: world
       Value: Orbit (rviz_default_plugins)
-      Yaw: 1.57
+      Yaw: -1.57
     Saved: ~
 Window Geometry:
   Hide Left Dock: true

@@ -46,8 +46,14 @@ fi
 if [ -f "$PROJECT_ROOT/ros2_ws/install/setup.bash" ]; then
     # shellcheck source=/dev/null
     source "$PROJECT_ROOT/ros2_ws/install/setup.bash"
-    export AMENT_PREFIX_PATH="$PROJECT_ROOT/ros2_ws/install/moveit_plugins:$PROJECT_ROOT/ros2_ws/install/moveit_ros_move_group:${AMENT_PREFIX_PATH:-}"
-    export LD_LIBRARY_PATH="$PROJECT_ROOT/ros2_ws/install/moveit_plugins/lib:$PROJECT_ROOT/ros2_ws/install/moveit_ros_move_group/lib:${LD_LIBRARY_PATH:-}"
+    if [ -d "$PROJECT_ROOT/ros2_ws/install/moveit_plugins" ]; then
+        export AMENT_PREFIX_PATH="$PROJECT_ROOT/ros2_ws/install/moveit_plugins:${AMENT_PREFIX_PATH:-}"
+        export LD_LIBRARY_PATH="$PROJECT_ROOT/ros2_ws/install/moveit_plugins/lib:${LD_LIBRARY_PATH:-}"
+    fi
+    if [ -d "$PROJECT_ROOT/ros2_ws/install/moveit_ros_move_group" ]; then
+        export AMENT_PREFIX_PATH="$PROJECT_ROOT/ros2_ws/install/moveit_ros_move_group:${AMENT_PREFIX_PATH:-}"
+        export LD_LIBRARY_PATH="$PROJECT_ROOT/ros2_ws/install/moveit_ros_move_group/lib:${LD_LIBRARY_PATH:-}"
+    fi
 fi
 
 # --- 2. Activate Python Virtual Environment ---

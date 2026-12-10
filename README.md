@@ -9,18 +9,19 @@ A precision desktop control application for two stepper-driven robotic arms on U
 To clone and run this application on any Ubuntu machine (Ubuntu 22.04 LTS or 24.04 LTS):
 
 ```bash
-git clone https://github.com/m7mod22/test.git "Collarms Project"
+git clone https://github.com/m7mod22/Collarms.git "Collarms Project"
 cd "Collarms Project"
 bash packaging/setup_all.sh
 ```
 
 ### What `setup_all.sh` automates:
-1. **System Libraries**: Installs `python3-pip`, `python3-venv`, `build-essential`, and `libxcb-cursor0` (required for Qt6 X11 rendering).
+1. **System & Graphics Libraries**: Installs `python3-pip`, `python3-venv`, `python3-dev`, `python3-pil`, `cmake`, `build-essential`, `libxcb-cursor0`, `libxkbcommon-x11-0`, and OpenGL/VTK runtime libraries (`libgl1`, `libglu1-mesa`, `libegl1`).
 2. **USB Permissions**: Configures `udev` rules and `dialout` group membership so Arduino USB serial ports (`/dev/ttyACM*`, `/dev/ttyUSB*`) are accessible without `sudo`.
-3. **ROS2 & MoveIt2**: Detects or installs ROS2 (Jazzy for 24.04 Noble / Humble for 22.04 Jammy), along with `robot-state-publisher`, `rviz2`, and `moveit-core`.
-4. **Python Virtual Environment**: Creates `.venv` and installs all dependencies from [`app/requirements.txt`](app/requirements.txt).
-5. **System Integration**: Installs the `.desktop` launcher and links `~/.local/bin/robotarm`.
-6. **Self-Verification**: Runs the automated test suite (`run_tests.sh`) to confirm everything works.
+3. **ROS 2 & MoveIt 2**: Detects or installs ROS 2 (Jazzy for 24.04 Noble / Humble for 22.04 Jammy), along with `robot-state-publisher`, `joint-state-publisher-gui`, `rviz2`, `xacro`, `tf2-ros`, and MoveIt 2 (`moveit-core`, `moveit-ros-move-group`, `moveit-kinematics`, `moveit-planners-ompl`, `moveit-plugins`, `moveit-configs-utils`, `moveit-ros-visualization`).
+4. **ROS 2 Workspace Build**: Runs `rosdep install` and `colcon build` inside `ros2_ws/` so all custom URDF, mesh, MoveIt 2, and collision monitor packages are compiled into `ros2_ws/install/`.
+5. **Python Virtual Environment**: Creates `.venv` and installs all Python dependencies from [`requirements.txt`](requirements.txt) / [`app/requirements.txt`](app/requirements.txt) (`PySide6`, `pyvista`, `pyvistaqt`, `vtk`, `pyqtgraph`, `Pillow`, etc.).
+6. **System Integration**: Installs the `Collarms` `.desktop` launcher and links `~/.local/bin/collarms` and `~/.local/bin/robotarm`.
+7. **Self-Verification**: Runs the automated test suite (`run_tests.sh`) to confirm everything works.
 
 ---
 
@@ -28,15 +29,15 @@ bash packaging/setup_all.sh
 
 ### Software Simulation Mode (No hardware needed)
 ```bash
-robotarm --fake
+collarms --fake
 ```
-*(or `./packaging/launch_app.sh --fake`)*
+*(or `robotarm --fake` / `./packaging/launch_app.sh --fake`)*
 
 ### Live Hardware Mode
 ```bash
-robotarm
+collarms
 ```
-*(or specify ports: `robotarm --port-a /dev/ttyACM0 --port-b /dev/ttyACM1`)*
+*(or specify ports: `collarms --port-a /dev/ttyACM0 --port-b /dev/ttyACM1`)*
 
 ### Running Automated Tests
 ```bash

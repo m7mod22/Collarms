@@ -16,12 +16,15 @@ from typing import Optional
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QButtonGroup,
+    QCheckBox,
     QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QPushButton,
     QRadioButton,
+    QScrollArea,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -41,29 +44,35 @@ class ShowHideMode(QWidget):
 
     def _build_ui(self) -> None:
         outer_layout = QVBoxLayout(self)
-        outer_layout.setContentsMargins(0, 0, 0, 0)
-
-        from PySide6.QtWidgets import QScrollArea
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setStyleSheet("QScrollArea { border: none; background: transparent; }")
-
-        container = QWidget()
-        main_layout = QVBoxLayout(container)
-        main_layout.setContentsMargins(12, 12, 12, 12)
-        main_layout.setSpacing(14)
+        outer_layout.setContentsMargins(8, 8, 8, 8)
+        outer_layout.setSpacing(10)
 
         # Title and Header
         title_box = QVBoxLayout()
-        lbl_title = QLabel("Display Layout & Component Visibility Preferences")
+        lbl_title = QLabel("Options")
         lbl_title.setStyleSheet("font-size: 16px; font-weight: 800; color: #63b3ed;")
         lbl_subtitle = QLabel(
-            "Customize the workspace arrangement, ROS2 3D digital twin split screen, and serial terminal lower panel."
+            "Customize workspace visibility (Show & Hide), layout preferences, and safety guard behavior."
         )
         lbl_subtitle.setStyleSheet("color: #a0aec0; font-size: 12px;")
         title_box.addWidget(lbl_title)
         title_box.addWidget(lbl_subtitle)
-        main_layout.addLayout(title_box)
+        outer_layout.addLayout(title_box)
+
+        self.sub_tabs = QTabWidget()
+        self.sub_tabs.setDocumentMode(True)
+
+        # ======================================================================
+        # Tab 1: Show & Hide
+        # ======================================================================
+        scroll_show_hide = QScrollArea()
+        scroll_show_hide.setWidgetResizable(True)
+        scroll_show_hide.setStyleSheet("QScrollArea { border: none; background: transparent; }")
+
+        show_hide_container = QWidget()
+        show_hide_layout = QVBoxLayout(show_hide_container)
+        show_hide_layout.setContentsMargins(8, 10, 8, 10)
+        show_hide_layout.setSpacing(12)
 
         # Group 1: ROS2 3D Digital Twin Visibility
         grp_ros = QGroupBox("Middle Screen: ROS2 3D Digital Twin View")
@@ -91,7 +100,7 @@ class ShowHideMode(QWidget):
         row_rviz.addStretch()
         layout_ros.addLayout(row_rviz)
 
-        main_layout.addWidget(grp_ros)
+        show_hide_layout.addWidget(grp_ros)
 
         # Group 2: Lower Panel Quad-Terminal Preferences
         grp_term = QGroupBox("Lower Panel: Serial Terminal Stream Views")
@@ -134,7 +143,7 @@ class ShowHideMode(QWidget):
         banner_layout.addWidget(lbl_note_body)
         layout_term.addWidget(banner_frame)
 
-        main_layout.addWidget(grp_term)
+        show_hide_layout.addWidget(grp_term)
 
         # Group 3: Teach Mode Dynamic Layout Adaptation
         grp_teach_layout = QGroupBox("Teach Mode Dynamic Adaptation")
@@ -157,7 +166,7 @@ class ShowHideMode(QWidget):
         layout_teach.addWidget(self.radio_teach_side)
         layout_teach.addWidget(self.radio_teach_stack)
 
-        main_layout.addWidget(grp_teach_layout)
+        show_hide_layout.addWidget(grp_teach_layout)
 
         # Action Buttons Row: Reset to Default
         action_row = QHBoxLayout()
@@ -166,10 +175,49 @@ class ShowHideMode(QWidget):
         self.btn_reset_defaults.clicked.connect(self._reset_defaults)
         action_row.addWidget(self.btn_reset_defaults)
         action_row.addStretch()
-        main_layout.addStretch()
+        show_hide_layout.addLayout(action_row)
+        show_hide_layout.addStretch()
 
-        scroll.setWidget(container)
-        outer_layout.addWidget(scroll)
+        scroll_show_hide.setWidget(show_hide_container)
+        self.sub_tabs.addTab(scroll_show_hide, "Show & Hide")
+
+        # ======================================================================
+        # Tab 2: Safety Options
+        # ======================================================================
+        scroll_safety = QScrollArea()
+        scroll_safety.setWidgetResizable(True)
+        scroll_safety.setStyleSheet("QScrollArea { border: none; background: transparent; }")
+
+        safety_container = QWidget()
+        safety_tab_layout = QVBoxLayout(safety_container)
+        safety_tab_layout.setContentsMargins(8, 10, 8, 10)
+        safety_tab_layout.setSpacing(12)
+
+        section_safety = QGroupBox("Collision & Predictive Guard")
+        section_safety.setStyleSheet("QGroupBox { font-weight: 700; font-size: 13px; color: #90cdf4; }")
+        safety_layout = QVBoxLayout(section_safety)
+        safety_layout.setSpacing(8)
+
+        self.predictive_guard_chk = QCheckBox(
+            "Predictive Guard (Pre-check target poses & jogs before moving; blocks collisions and confirms danger moves)"
+        )
+        is_guard_on = True
+        if hasattr(self.main_window, "gate") and self.main_window.gate is not None:
+            is_guard_on = self.main_window.gate.is_predictive_guard_enabled
+        self.predictive_guard_chk.setChecked(is_guard_on)
+        self.predictive_guard_chk.setToolTip(
+            "Pre-check target poses and jogs before moving; blocks commands that would cause a collision."
+        )
+        self.predictive_guard_chk.setStyleSheet("color: #e2e8f0; font-weight: 600; font-size: 12px;")
+        safety_layout.addWidget(self.predictive_guard_chk)
+
+        safety_tab_layout.addWidget(section_safety)
+        safety_tab_layout.addStretch()
+
+        scroll_safety.setWidget(safety_container)
+        self.sub_tabs.addTab(scroll_safety, "Safety Options")
+
+        outer_layout.addWidget(self.sub_tabs)
 
     def _wire_signals(self) -> None:
         self.radio_ros_show.toggled.connect(self._on_ros_toggled)
@@ -179,6 +227,13 @@ class ShowHideMode(QWidget):
         self.radio_teach_auto.toggled.connect(self._on_teach_orientation_changed)
         self.radio_teach_side.toggled.connect(self._on_teach_orientation_changed)
         self.radio_teach_stack.toggled.connect(self._on_teach_orientation_changed)
+        self.predictive_guard_chk.toggled.connect(self._on_predictive_guard_toggled)
+
+    def _on_predictive_guard_toggled(self, checked: bool) -> None:
+        if hasattr(self.main_window, "_on_predictive_guard_toggled"):
+            self.main_window._on_predictive_guard_toggled(checked)
+        elif hasattr(self.main_window, "gate") and self.main_window.gate is not None:
+            self.main_window.gate.set_predictive_guard(checked)
 
     def _on_ros_toggled(self, checked: bool) -> None:
         show_ros = self.radio_ros_show.isChecked()

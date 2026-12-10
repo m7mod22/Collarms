@@ -49,6 +49,8 @@ logger = logging.getLogger(__name__)
 class SafetyState(str, Enum):
     """Safety state determined by MoveIt2 collision checks and sensor bounds."""
     SAFE = "SAFE"
+    CLOSE = "CLOSE"
+    DANGER = "DANGER"
     SLOW = "SLOW"
     STOP = "STOP"
 
@@ -207,14 +209,21 @@ class CommandGate:
     def __init__(
         self,
         arm_links: Dict[str, BaseArmLink],
-        slow_speed_scale: float = 0.3,
+        slow_speed_scale: float = 0.6,
+        close_speed_scale: float = 0.6,
+        danger_speed_scale: float = 0.8,
     ) -> None:
         self._links = arm_links
         self._slow_speed_scale = max(0.05, min(1.0, slow_speed_scale))
+        self._close_speed_scale = max(0.05, min(1.0, close_speed_scale))
+        self._danger_speed_scale = max(0.05, min(1.0, danger_speed_scale))
 
         self._safety_state: SafetyState = SafetyState.SAFE
         self._estop_active: bool = False
+        self._collision_recovery_active: bool = False
         self._min_distance_mm: float = 999.0
+        self._predictive_guard_enabled: bool = True
+        self._collision_predictor = None
 
         self._lock = threading.RLock()
         self._listeners: List[GateListener] = []
@@ -286,6 +295,11 @@ class CommandGate:
         if listener not in self._listeners:
             self._listeners.append(listener)
 
+    def remove_listener(self, listener: GateListener) -> None:
+        """Unregister a previously registered gate state listener."""
+        if listener in self._listeners:
+            self._listeners.remove(listener)
+
     def _notify(self) -> None:
         for listener in list(self._listeners):
             try:
@@ -312,24 +326,69 @@ class CommandGate:
     # Safety State & E-Stop Controls
     # --------------------------------------------------------------------------
 
+    @property
+    def is_predictive_guard_enabled(self) -> bool:
+        with self._lock:
+            return self._predictive_guard_enabled
+
+    def set_predictive_guard(self, enabled: bool) -> None:
+        """Enable or disable predictive pre-motion collision checking."""
+        with self._lock:
+            self._predictive_guard_enabled = bool(enabled)
+            state_str = "ENABLED" if self._predictive_guard_enabled else "DISABLED"
+            self.router.route(
+                StreamChannel.SYSTEM_SAFETY,
+                "[GATE]",
+                f"Predictive Collision Guard {state_str}.",
+            )
+        self._notify()
+
+    def set_collision_predictor(self, predictor) -> None:
+        """Register callable(arm_name, target_joints_deg) -> (SafetyState, min_dist_mm)."""
+        with self._lock:
+            self._collision_predictor = predictor
+
     def set_safety_state(self, state: SafetyState, min_distance_mm: float) -> None:
         """Update safety state from collision monitor or ROS client."""
         with self._lock:
             old_state = self._safety_state
-            self._safety_state = state
             self._min_distance_mm = min_distance_mm
 
-            if old_state != state:
+            if state == SafetyState.SAFE:
+                self._collision_recovery_active = False
+                self._safety_state = SafetyState.SAFE
+            elif state == SafetyState.STOP and self._collision_recovery_active:
+                # Stay in SLOW recovery until arms separate to SAFE so operator can jog apart
+                self._safety_state = SafetyState.SLOW
+            else:
+                self._safety_state = state
+
+            if old_state != self._safety_state:
                 self.router.route(
                     StreamChannel.SYSTEM_SAFETY,
                     "[SAFETY]",
-                    f"Safety state: {state.value} (Min dist: {min_distance_mm:.1f}mm)",
+                    f"Safety state: {self._safety_state.value} (Min dist: {min_distance_mm:.1f}mm)",
                 )
 
-            # If transitioning to STOP, command immediate deceleration hold on all arms
-            if state == SafetyState.STOP and old_state != SafetyState.STOP:
+            # Apply real-time speed scaling to all links (affects in-flight moves & held jogs)
+            if self._safety_state == SafetyState.CLOSE:
+                active_scale = self._close_speed_scale
+            elif self._safety_state == SafetyState.DANGER:
+                active_scale = self._danger_speed_scale
+            elif self._safety_state == SafetyState.SLOW:
+                active_scale = self._slow_speed_scale
+            else:
+                active_scale = 1.0
+
+            for link in self._links.values():
+                if hasattr(link, "speed_scale"):
+                    link.speed_scale = active_scale
+
+            # If transitioning to STOP, engage E-Stop and command immediate deceleration hold on all arms
+            if self._safety_state == SafetyState.STOP and old_state != SafetyState.STOP:
+                self._estop_active = True
                 logger.warning(
-                    f"[CommandGate] Safety state changed to STOP (min dist: {min_distance_mm:.1f}mm). Halting arms."
+                    f"[CommandGate] Safety state changed to STOP (min dist: {min_distance_mm:.1f}mm). E-Stop engaged & halting arms."
                 )
                 self._broadcast_stop()
 
@@ -353,6 +412,9 @@ class CommandGate:
         """Clear Emergency Stop: operator deliberate recovery action."""
         with self._lock:
             self._estop_active = False
+            if self._safety_state == SafetyState.STOP:
+                self._safety_state = SafetyState.SLOW
+                self._collision_recovery_active = True
             logger.info("[CommandGate] Emergency Stop cleared by operator.")
             self.router.route(
                 StreamChannel.SYSTEM_SAFETY,
@@ -425,20 +487,54 @@ class CommandGate:
                         f"Command rejected: Inter-arm collision STOP ({self._min_distance_mm:.1f} mm)."
                     )
 
-            # 3. Safety State SLOW Speed Scaling
-            final_command = command
-            if self._safety_state == SafetyState.SLOW:
+            # 3. Predictive Collision Guard (Pre-Motion Check)
+            predicted_state: Optional[SafetyState] = None
+            if self._predictive_guard_enabled and self._collision_predictor is not None:
+                target_joints: Optional[List[float]] = None
                 if isinstance(command, MoveJointsCommand):
-                    scaled_speed = max(1.0, command.speed_deg_s * self._slow_speed_scale)
+                    target_joints = list(command.joint_angles_deg)
+                elif isinstance(command, JogCommand) and abs(command.velocity_deg_s) > 1e-3:
+                    cur_angles = getattr(link, "current_angles", None)
+                    if cur_angles is not None and 1 <= command.joint_id <= len(cur_angles):
+                        target_joints = list(cur_angles)
+                        target_joints[command.joint_id - 1] += command.velocity_deg_s * 0.2
+
+                if target_joints is not None:
+                    pred_state, pred_dist = self._collision_predictor(arm_name, target_joints)
+                    predicted_state = pred_state
+                    if pred_state == SafetyState.STOP and not self._collision_recovery_active:
+                        msg = (
+                            f"Command rejected by Predictive Guard: target would collide "
+                            f"(predicted air gap: {pred_dist:.1f} mm)."
+                        )
+                        self.router.route(StreamChannel.SYSTEM_SAFETY, "[PREDICTIVE]", msg)
+                        return False, msg
+
+            # 4. Safety State Speed Scaling (CLOSE / DANGER / SLOW)
+            effective_state = self._safety_state
+            if predicted_state in (SafetyState.CLOSE, SafetyState.DANGER) and effective_state == SafetyState.SAFE:
+                effective_state = predicted_state
+
+            final_command = command
+            if effective_state in (SafetyState.CLOSE, SafetyState.DANGER, SafetyState.SLOW):
+                if effective_state == SafetyState.CLOSE:
+                    scale = self._close_speed_scale
+                elif effective_state == SafetyState.DANGER:
+                    scale = self._danger_speed_scale
+                else:
+                    scale = self._slow_speed_scale
+
+                if isinstance(command, MoveJointsCommand):
+                    scaled_speed = max(1.0, command.speed_deg_s * scale)
                     final_command = MoveJointsCommand(
                         joint_angles_deg=command.joint_angles_deg,
                         speed_deg_s=scaled_speed,
                     )
                     logger.info(
-                        f"[{arm_name}] Motion scaled down by SLOW state ({command.speed_deg_s} -> {scaled_speed} deg/s)"
+                        f"[{arm_name}] Motion scaled down by {effective_state.value} state ({command.speed_deg_s} -> {scaled_speed} deg/s)"
                     )
                 elif isinstance(command, JogCommand):
-                    scaled_vel = command.velocity_deg_s * self._slow_speed_scale
+                    scaled_vel = command.velocity_deg_s * scale
                     final_command = JogCommand(
                         joint_id=command.joint_id,
                         velocity_deg_s=scaled_vel,

@@ -329,18 +329,33 @@ class RunProgramMode(QWidget):
                 main_win._update_arm_state_badge("arm_b", "IDLE")
 
 
+    def cleanup(self) -> None:
+        """Unregister gate listener on widget close/teardown."""
+        try:
+            self.gate.remove_listener(self._on_gate_state_changed)
+        except Exception:
+            pass
+
+    def closeEvent(self, event) -> None:
+        self.cleanup()
+        super().closeEvent(event)
+
     def _on_gate_state_changed(self, safety_state: SafetyState, estop: bool, min_dist: float) -> None:
-        if estop:
-            self.banner.setStyleSheet("background-color: #742a2a; border: 1px solid #e53e3e; border-radius: 6px; padding: 6px;")
-            self.lbl_banner.setText("🚨 EMERGENCY STOP ACTIVATED — Automated motion halted.")
-            self.banner.show()
-        elif safety_state == SafetyState.STOP:
-            self.banner.setStyleSheet("background-color: #742a2a; border: 1px solid #e53e3e; border-radius: 6px; padding: 6px;")
-            self.lbl_banner.setText("⛔ COLLISION STOP DETECTED — Program runner suspended.")
-            self.banner.show()
-        elif safety_state == SafetyState.SLOW:
-            self.banner.setStyleSheet("background-color: #744210; border: 1px solid #d69e2e; border-radius: 6px; padding: 6px;")
-            self.lbl_banner.setText(f"⚠️ Proximity Warning ({min_dist:.1f} mm) — Speed scaled down.")
-            self.banner.show()
-        else:
-            self.banner.hide()
+        try:
+            if estop:
+                self.banner.setStyleSheet("background-color: #742a2a; border: 1px solid #e53e3e; border-radius: 6px; padding: 6px;")
+                self.lbl_banner.setText("🚨 EMERGENCY STOP ACTIVATED — Automated motion halted.")
+                self.banner.show()
+            elif safety_state == SafetyState.STOP:
+                self.banner.setStyleSheet("background-color: #742a2a; border: 1px solid #e53e3e; border-radius: 6px; padding: 6px;")
+                self.lbl_banner.setText("⛔ COLLISION STOP DETECTED — Program runner suspended.")
+                self.banner.show()
+            elif safety_state in (SafetyState.SLOW, SafetyState.CLOSE, SafetyState.DANGER):
+                self.banner.setStyleSheet("background-color: #744210; border: 1px solid #d69e2e; border-radius: 6px; padding: 6px;")
+                self.lbl_banner.setText(f"⚠️ Proximity Warning ({min_dist:.1f} mm) — Speed scaled down.")
+                self.banner.show()
+            else:
+                self.banner.hide()
+        except RuntimeError:
+            # Widget already deleted during shutdown
+            self.cleanup()

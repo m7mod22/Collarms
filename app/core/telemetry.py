@@ -880,6 +880,13 @@ class TelemetryManager:
 
         self._flush_event.set()
 
+    def stop(self) -> None:
+        """Flushes pending samples and stops the background database writer thread."""
+        self._running = False
+        self.flush()
+        if hasattr(self, "_writer_thread") and self._writer_thread.is_alive():
+            self._writer_thread.join(timeout=1.0)
+
     def query_timeline(
         self,
         arm: str,

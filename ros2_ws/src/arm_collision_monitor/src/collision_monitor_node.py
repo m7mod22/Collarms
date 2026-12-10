@@ -91,12 +91,14 @@ class CollisionMonitorNode(Node):
         super().__init__("collision_monitor_node")
 
         # Declare parameters matching arms.yaml
-        self.declare_parameter("distance_safe_mm", 100.0)
-        self.declare_parameter("distance_slow_mm", 80.0)
-        self.declare_parameter("distance_stop_mm", 30.0)
+        self.declare_parameter("distance_safe_mm", 150.0)
+        self.declare_parameter("distance_slow_mm", 150.0)
+        self.declare_parameter("distance_danger_mm", 90.0)
+        self.declare_parameter("distance_stop_mm", 50.0)
 
         self.dist_safe = self.get_parameter("distance_safe_mm").value
         self.dist_slow = self.get_parameter("distance_slow_mm").value
+        self.dist_danger = self.get_parameter("distance_danger_mm").value
         self.dist_stop = self.get_parameter("distance_stop_mm").value
 
         # Kinematics instances for cell-frame forward transforms
@@ -172,6 +174,9 @@ class CollisionMonitorNode(Node):
                 if dist < min_distance:
                     min_distance = dist
 
+        # Convert centerline distance to surface-to-surface air gap (mm)
+        min_distance = max(0.0, min_distance - 95.0)
+
         # Publish minimum distance (mm)
         dist_msg = Float32()
         dist_msg.data = float(min_distance)
@@ -181,8 +186,10 @@ class CollisionMonitorNode(Node):
         state_msg = String()
         if min_distance <= self.dist_stop:
             state_msg.data = "STOP"
+        elif min_distance <= self.dist_danger:
+            state_msg.data = "DANGER"
         elif min_distance <= self.dist_slow:
-            state_msg.data = "SLOW"
+            state_msg.data = "CLOSE"
         else:
             state_msg.data = "SAFE"
 

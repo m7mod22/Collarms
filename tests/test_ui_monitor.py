@@ -236,20 +236,23 @@ def test_main_window_health_badges_remain_perfect(monitor_setup):
     from app.core.protocol import PositionResponse
 
     win = MainWindow(gate=gate, arm_links={"arm_a": arm_a, "arm_b": arm_b})
-    assert win.arm_a_health_badge.text() == "Perfect"
-    assert win.arm_b_health_badge.text() == "Perfect"
+    try:
+        assert win.arm_a_health_badge.text() == "Perfect"
+        assert win.arm_b_health_badge.text() == "Perfect"
 
-    # Simulate motion on Arm A
-    pos_resp = PositionResponse(
-        stepper_angles_deg=[45.0, 30.0, -15.0, 0.0, 10.0, -5.0],
-        encoder_angles_deg=[45.0, 30.0, -15.0, 0.0, 10.0, -5.0],
-        seq=1,
-    )
-    win._on_telemetry_received("arm_a", pos_resp)
+        # Simulate motion on Arm A
+        pos_resp = PositionResponse(
+            stepper_angles_deg=[45.0, 30.0, -15.0, 0.0, 10.0, -5.0],
+            encoder_angles_deg=[45.0, 30.0, -15.0, 0.0, 10.0, -5.0],
+            seq=1,
+        )
+        win._on_telemetry_received("arm_a", pos_resp)
 
-    # Health badge must stay Perfect, not turn to Faulty!
-    assert win.arm_a_health_badge.text() == "Perfect"
-    assert win.arm_b_health_badge.text() == "Perfect"
+        # Health badge must stay Perfect, not turn to Faulty!
+        assert win.arm_a_health_badge.text() == "Perfect"
+        assert win.arm_b_health_badge.text() == "Perfect"
+    finally:
+        win.close()
 
 
 

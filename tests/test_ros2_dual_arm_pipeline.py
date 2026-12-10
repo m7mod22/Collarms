@@ -92,7 +92,7 @@ class TestCollisionClearanceAndGateTrip:
     def test_zero_position_clearance(self):
         calc = CollisionCalculator()
         dist = calc.compute_minimum_distance_mm([0.0] * 6, [0.0] * 6)
-        assert dist == 1200.0  # Exactly 1200 mm apart between arm columns
+        assert dist == 1105.0  # 1200 mm centerline - 95 mm (2 * 47.5 mm link radius) air gap
         assert calc.evaluate_safety_state(dist) == SafetyState.SAFE
 
     def test_reaching_collision_trips_gate(self):
@@ -231,3 +231,105 @@ class TestDualArmProgramExecutionOnReplicatedHardware:
 
         link_a.disconnect()
         link_b.disconnect()
+
+
+def test_ros_safety_state_collision_overrides_analytical():
+    """Verifies MoveIt2 /safety_state COLLISION is latched and not overwritten by analytical SAFE."""
+    from types import SimpleNamespace
+
+    link_a = FakeArmLink(arm_name="arm_a")
+    link_b = FakeArmLink(arm_name="arm_b")
+    gate = CommandGate({"arm_a": link_a, "arm_b": link_b})
+    bridge = RosClientBridge(gate=gate, enable_ros=False)
+
+    # Arms are far apart analytically (0 deg -> 1200 mm), yet MoveIt2 reports COLLISION
+    bridge._on_ros_safety_state(SimpleNamespace(data="COLLISION"))
+    assert gate.safety_state == SafetyState.STOP
+
+    state, dist = bridge.step_evaluation()
+    assert state == SafetyState.STOP
+    assert gate.safety_state == SafetyState.STOP
+
+    # Once MoveIt2 reports SAFE, analytical SAFE takes over
+    bridge._on_ros_safety_state(SimpleNamespace(data="SAFE"))
+    state, dist = bridge.step_evaluation()
+    assert state == SafetyState.SAFE
+    assert gate.safety_state == SafetyState.SAFE
+
+
+def test_main_window_collision_signal_updates_badge():
+    """Verifies MainWindow feeds joint telemetry to RosClientBridge and updates collision_badge."""
+    import os
+    os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    from PySide6.QtWidgets import QApplication
+    from app.core.protocol import PositionResponse
+    from app.ui.main_window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    link_a = FakeArmLink(arm_name="arm_a")
+    link_b = FakeArmLink(arm_name="arm_b")
+    gate = CommandGate({"arm_a": link_a, "arm_b": link_b})
+
+    win = MainWindow(gate=gate, arm_links={"arm_a": link_a, "arm_b": link_b}, auto_start_ros2=False)
+    try:
+        app.processEvents()  # Drain initial [0]*6 SAFE signal before feeding colliding angles
+        assert win.collision_badge.text() == "Far"
+
+        # Feed colliding joint angles through MainWindow telemetry slot
+        win._on_telemetry_received(
+            "arm_a",
+            PositionResponse(stepper_angles_deg=[0.0, 50.0, -20.0, 0.0, 0.0, 0.0],
+                             encoder_angles_deg=[0.0, 50.0, -20.0, 0.0, 0.0, 0.0], seq=1),
+        )
+        win._on_telemetry_received(
+            "arm_b",
+            PositionResponse(stepper_angles_deg=[0.0, 50.0, -20.0, 0.0, 0.0, 0.0],
+                             encoder_angles_deg=[0.0, 50.0, -20.0, 0.0, 0.0, 0.0], seq=1),
+        )
+        win.ros_bridge.step_evaluation()
+        app.processEvents()
+
+        assert gate.safety_state == SafetyState.STOP
+        assert gate.is_estop_active is True
+        assert win.estop_btn.isChecked() is True
+        assert win.estop_btn.text() == "E-STOP ENGAGED (CLICK TO CLEAR)"
+        assert win.collision_badge.text() == "Collided!"
+        assert "#742a2a" in win.collision_badge.styleSheet()
+
+        # Click E-STOP ENGAGED (CLICK TO CLEAR) -> must defreeze even before arms separate
+        link_a.connect()
+        link_b.connect()
+        win.estop_btn.click()
+        app.processEvents()
+        assert gate.is_estop_active is False
+        assert win.estop_btn.isChecked() is False
+        assert win.estop_btn.text() == "EMERGENCY STOP"
+
+        # 50 Hz evaluation while still in collision zone must NOT re-freeze E-Stop
+        win.ros_bridge.step_evaluation()
+        app.processEvents()
+        assert gate.is_estop_active is False
+        ok, _ = gate.submit_command("arm_a", MoveJointsCommand([0.0] * 6, speed_deg_s=20.0))
+        assert ok is True
+
+        # Move back to safe zero pose
+        win._on_telemetry_received(
+            "arm_a",
+            PositionResponse(stepper_angles_deg=[0.0] * 6, encoder_angles_deg=[0.0] * 6, seq=2),
+        )
+        win._on_telemetry_received(
+            "arm_b",
+            PositionResponse(stepper_angles_deg=[0.0] * 6, encoder_angles_deg=[0.0] * 6, seq=2),
+        )
+        win.ros_bridge.step_evaluation()
+        import time
+        time.sleep(0.03)
+        app.processEvents()
+
+        assert gate.safety_state == SafetyState.SAFE
+        assert win.collision_badge.text() == "Far"
+    finally:
+        link_a.disconnect()
+        link_b.disconnect()
+        win.close()
+

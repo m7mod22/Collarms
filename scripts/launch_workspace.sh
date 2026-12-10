@@ -24,8 +24,14 @@ fi
 if [ -f "$WS_DIR/install/setup.bash" ]; then
     # shellcheck source=/dev/null
     source "$WS_DIR/install/setup.bash"
-    export AMENT_PREFIX_PATH="$WS_DIR/install/moveit_plugins:$WS_DIR/install/moveit_ros_move_group:${AMENT_PREFIX_PATH:-}"
-    export LD_LIBRARY_PATH="$WS_DIR/install/moveit_plugins/lib:$WS_DIR/install/moveit_ros_move_group/lib:${LD_LIBRARY_PATH:-}"
+    if [ -d "$WS_DIR/install/moveit_plugins" ]; then
+        export AMENT_PREFIX_PATH="$WS_DIR/install/moveit_plugins:${AMENT_PREFIX_PATH:-}"
+        export LD_LIBRARY_PATH="$WS_DIR/install/moveit_plugins/lib:${LD_LIBRARY_PATH:-}"
+    fi
+    if [ -d "$WS_DIR/install/moveit_ros_move_group" ]; then
+        export AMENT_PREFIX_PATH="$WS_DIR/install/moveit_ros_move_group:${AMENT_PREFIX_PATH:-}"
+        export LD_LIBRARY_PATH="$WS_DIR/install/moveit_ros_move_group/lib:${LD_LIBRARY_PATH:-}"
+    fi
 else
     echo "Error: Workspace not built. Missing $WS_DIR/install/setup.bash" >&2
     exit 1

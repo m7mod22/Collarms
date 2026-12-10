@@ -85,13 +85,17 @@ class CollisionCalculator:
 
     def __init__(
         self,
-        distance_safe_mm: float = 100.0,
-        distance_slow_mm: float = 80.0,
-        distance_stop_mm: float = 30.0,
+        distance_safe_mm: float = 150.0,
+        distance_slow_mm: float = 150.0,
+        distance_danger_mm: float = 90.0,
+        distance_stop_mm: float = 50.0,
+        link_radius_mm: float = 47.5,
     ) -> None:
         self.distance_safe_mm = distance_safe_mm
         self.distance_slow_mm = distance_slow_mm
+        self.distance_danger_mm = distance_danger_mm
         self.distance_stop_mm = distance_stop_mm
+        self.link_radius_mm = link_radius_mm
 
         # Kinematics instances with workcell mounting transforms (matching robot.urdf)
         self.kin_a = ArmKinematics(
@@ -139,14 +143,16 @@ class CollisionCalculator:
                 if dist < min_dist:
                     min_dist = dist
 
-        return min_dist
+        return max(0.0, min_dist - (2.0 * self.link_radius_mm))
 
     def evaluate_safety_state(self, distance_mm: float) -> SafetyState:
-        """Categorizes clearance distance into SAFE, SLOW, or STOP."""
+        """Categorizes clearance distance into SAFE, CLOSE, DANGER, or STOP."""
         if distance_mm <= self.distance_stop_mm:
             return SafetyState.STOP
+        if distance_mm <= self.distance_danger_mm:
+            return SafetyState.DANGER
         if distance_mm <= self.distance_slow_mm:
-            return SafetyState.SLOW
+            return SafetyState.CLOSE
         return SafetyState.SAFE
 
 
@@ -181,6 +187,19 @@ class RosClientBridge:
         self._sub_safety = None
         self._sub_dist = None
         self._ros_available = False
+        self._ros_safety_state: Optional[SafetyState] = None
+        self.gate.set_collision_predictor(self.predict_safety_state)
+
+    def predict_safety_state(
+        self, arm_name: str, target_joints_deg: List[float]
+    ) -> Tuple[SafetyState, float]:
+        """Predicts safety state and air-gap distance if arm_name moves to target_joints_deg."""
+        with self._lock:
+            q_a = list(target_joints_deg) if arm_name == "arm_a" else list(self._arm_a_joints)
+            q_b = list(target_joints_deg) if arm_name == "arm_b" else list(self._arm_b_joints)
+
+        dist = self.calc.compute_minimum_distance_mm(q_a, q_b)
+        return self.calc.evaluate_safety_state(dist), dist
 
     def update_joint_positions(self, arm_name: str, joint_angles_deg: List[float]) -> None:
         """Updates internal joint position state for an arm."""
@@ -195,10 +214,20 @@ class RosClientBridge:
         with self._lock:
             q_a = list(self._arm_a_joints)
             q_b = list(self._arm_b_joints)
+            ros_state = self._ros_safety_state
 
         # Baseline internal analytical collision check (immediate 50Hz safety)
         dist = self.calc.compute_minimum_distance_mm(q_a, q_b)
         state = self.calc.evaluate_safety_state(dist)
+
+        # Merge exact MoveIt2 STL mesh collision signal if active
+        if ros_state == SafetyState.STOP:
+            state = SafetyState.STOP
+        elif ros_state == SafetyState.DANGER and state in (SafetyState.SAFE, SafetyState.CLOSE):
+            state = SafetyState.DANGER
+        elif ros_state in (SafetyState.CLOSE, SafetyState.SLOW) and state == SafetyState.SAFE:
+            state = ros_state
+
         self.gate.set_safety_state(state, min_distance_mm=dist)
 
         # Publish /joint_states to ROS2 if active
@@ -224,12 +253,14 @@ class RosClientBridge:
     def _on_ros_safety_state(self, msg) -> None:
         """Callback for /safety_state from MoveIt collision_monitor_node."""
         state_str = str(msg.data).upper().strip()
-        if state_str in ("COLLISION", "STOP"):
-            self.gate.set_safety_state(SafetyState.STOP)
-        elif state_str == "SLOW":
-            self.gate.set_safety_state(SafetyState.SLOW)
-        elif state_str == "SAFE":
-            self.gate.set_safety_state(SafetyState.SAFE)
+        with self._lock:
+            if state_str in ("COLLISION", "STOP"):
+                self._ros_safety_state = SafetyState.STOP
+                self.gate.set_safety_state(SafetyState.STOP, min_distance_mm=self.gate.min_distance_mm)
+            elif state_str == "SLOW":
+                self._ros_safety_state = SafetyState.SLOW
+            elif state_str == "SAFE":
+                self._ros_safety_state = SafetyState.SAFE
 
     def _on_ros_min_distance(self, msg) -> None:
         """Callback for /min_distance from collision_monitor_node."""

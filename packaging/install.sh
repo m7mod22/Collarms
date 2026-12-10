@@ -41,8 +41,12 @@ ln -sf "$LAUNCHER_PATH" "$BIN_DIR/robotarm"
 echo "  [+] CLI commands linked: $BIN_DIR/collarms and $BIN_DIR/robotarm -> $LAUNCHER_PATH"
 
 # 4. Install Application Icon into standard hicolor directories
+ICON_PY="python3"
+if [ -x "$PROJECT_ROOT/.venv/bin/python3" ]; then
+    ICON_PY="$PROJECT_ROOT/.venv/bin/python3"
+fi
 if [ -s "$ICON_PATH" ]; then
-    python3 -c "
+    "$ICON_PY" -c "
 from PIL import Image
 try:
     img = Image.open('$ICON_PATH')

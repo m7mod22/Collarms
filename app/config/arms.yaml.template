@@ -58,16 +58,21 @@ serial:
 # the minimum inter-arm distance. gate.py enforces these thresholds on all motion:
 safety:
   # Distance > distance_safe_mm: Normal operation (SAFE state).
-  distance_safe_mm: 100.0
+  distance_safe_mm: 150.0
 
-  # distance_stop_mm < Distance <= distance_slow_mm: Motion speed scaled down (SLOW state).
-  distance_slow_mm: 80.0
+  # distance_danger_mm < Distance <= distance_slow_mm: Close warning, speed scaled by close_speed_scale (CLOSE state).
+  distance_slow_mm: 150.0
+
+  # distance_stop_mm < Distance <= distance_danger_mm: Danger warning, speed scaled by danger_speed_scale (DANGER state).
+  distance_danger_mm: 90.0
 
   # Distance <= distance_stop_mm: Immediate controlled deceleration and hold (STOP state).
-  distance_stop_mm: 30.0
+  distance_stop_mm: 50.0
 
-  # Speed scaling multiplier applied to outgoing commands while in SLOW state (0.0 < scale < 1.0).
-  slow_speed_scale: 0.3
+  # Speed scaling multipliers applied to outgoing commands (0.0 < scale < 1.0).
+  slow_speed_scale: 0.6
+  close_speed_scale: 0.6
+  danger_speed_scale: 0.8
 
 
 # ==============================================================================

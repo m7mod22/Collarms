@@ -41,7 +41,7 @@ def test_top_header_and_mode_tabs(test_setup):
         "Teach",
         "Run program",
         "Analytics and diagnosis",
-        "Show & hide",
+        "Options",
     ]
     assert tab_names == expected_tabs
 

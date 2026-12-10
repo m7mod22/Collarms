@@ -26,7 +26,8 @@ def window_setup(qapp):
     arm_b = FakeArmLink("arm_b")
     gate = CommandGate(arm_links={"arm_a": arm_a, "arm_b": arm_b})
     win = MainWindow(gate=gate, arm_links={"arm_a": arm_a, "arm_b": arm_b})
-    return win, gate, arm_a, arm_b
+    yield win, gate, arm_a, arm_b
+    win.close()
 
 
 def test_initial_arm_state_badges(window_setup):

@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPushButton,
     QSlider,
     QVBoxLayout,
@@ -597,6 +598,25 @@ class ArmJogWidget(QWidget):
         current_deg = self.current_angles[idx] if hasattr(self, "current_angles") else self._get_current_angles()[idx]
         target_deg = max(-180.0, min(180.0, current_deg + step_deg))
 
+        prev_angle = current_deg
+        angles = list(self.current_angles)
+        angles[idx] = target_deg
+
+        speed_val = self.spin_speed.value() if hasattr(self, "spin_speed") else 25.0
+        cmd = MoveJointsCommand(
+            joint_angles_deg=angles,
+            targets_dict={joint_id: target_deg},
+            speed_pct=speed_val,
+            speed_deg_s=speed_val * 1.5,
+            quiet=False,
+        )
+        if not self._submit_guarded_move(cmd, angles):
+            self.joint_sliders[idx].blockSignals(True)
+            self.joint_sliders[idx].setValue(int(round(prev_angle)))
+            self.joint_sliders[idx].blockSignals(False)
+            self.joint_val_labels[idx].setText(f"Cur: {prev_angle:.1f}°")
+            return
+
         # Immediately update slider to match target
         self.joint_sliders[idx].blockSignals(True)
         self.joint_sliders[idx].setValue(int(round(target_deg)))
@@ -607,7 +627,6 @@ class ArmJogWidget(QWidget):
 
         # Update local angles
         self.current_angles[idx] = target_deg
-        angles = list(self.current_angles)
 
         # Update Cartesian XYZ
         fk = self.kinematics.forward_kinematics(angles, frame="local")
@@ -617,6 +636,14 @@ class ArmJogWidget(QWidget):
 
         self.joint_angle_commanded.emit(self.arm_name, angles)
 
+    def _goto_joint(self, joint_id: int) -> None:
+        """Move joint directly to user-entered target angle, updating Current Angle badge and slider."""
+        idx = joint_id - 1
+        target_deg = self.joint_goto_inputs[idx].value()
+        prev_angle = self.current_angles[idx]
+        angles = list(self.current_angles)
+        angles[idx] = target_deg
+
         speed_val = self.spin_speed.value() if hasattr(self, "spin_speed") else 25.0
         cmd = MoveJointsCommand(
             joint_angles_deg=angles,
@@ -625,12 +652,12 @@ class ArmJogWidget(QWidget):
             speed_deg_s=speed_val * 1.5,
             quiet=False,
         )
-        self.gate.submit_command(self.arm_name, cmd)
-
-    def _goto_joint(self, joint_id: int) -> None:
-        """Move joint directly to user-entered target angle, updating Current Angle badge and slider."""
-        idx = joint_id - 1
-        target_deg = self.joint_goto_inputs[idx].value()
+        if not self._submit_guarded_move(cmd, angles):
+            self.joint_sliders[idx].blockSignals(True)
+            self.joint_sliders[idx].setValue(int(round(prev_angle)))
+            self.joint_sliders[idx].blockSignals(False)
+            self.joint_val_labels[idx].setText(f"Cur: {prev_angle:.1f}°")
+            return
 
         # Immediately update slider to match target
         self.joint_sliders[idx].blockSignals(True)
@@ -641,7 +668,6 @@ class ArmJogWidget(QWidget):
         self.joint_val_labels[idx].setText(f"Cur: {target_deg:.1f}°")
 
         self.current_angles[idx] = target_deg
-        angles = list(self.current_angles)
 
         # Update Cartesian XYZ
         fk = self.kinematics.forward_kinematics(angles, frame="local")
@@ -650,16 +676,6 @@ class ArmJogWidget(QWidget):
         self.lbl_z.setText(f"Z: {fk.z:.1f} mm")
 
         self.joint_angle_commanded.emit(self.arm_name, angles)
-
-        speed_val = self.spin_speed.value() if hasattr(self, "spin_speed") else 25.0
-        cmd = MoveJointsCommand(
-            joint_angles_deg=angles,
-            targets_dict={joint_id: target_deg},
-            speed_pct=speed_val,
-            speed_deg_s=speed_val * 1.5,
-            quiet=False,
-        )
-        self.gate.submit_command(self.arm_name, cmd)
 
     def _on_slider_pressed(self, joint_id: int) -> None:
         """Triggered when user presses/starts dragging slider: tracks active interaction."""
@@ -709,6 +725,40 @@ class ArmJogWidget(QWidget):
             )
             self.gate.submit_command(self.arm_name, cmd)
 
+    def _submit_guarded_move(self, cmd: MoveJointsCommand, target_angles: List[float]) -> bool:
+        """Check predictive collision/danger before submitting a move; show popup if needed."""
+        from app.core.gate import SafetyState
+
+        if self.gate.is_predictive_guard_enabled and getattr(self.gate, "_collision_predictor", None) is not None:
+            pred_state, pred_dist = self.gate._collision_predictor(self.arm_name, target_angles)
+            if pred_state == SafetyState.STOP:
+                QMessageBox.warning(
+                    self,
+                    "Collision Predicted",
+                    f"This movement will result in a collision (predicted air gap: {pred_dist:.1f} mm) and was blocked.",
+                )
+                return False
+            if pred_state == SafetyState.DANGER:
+                reply = QMessageBox.question(
+                    self,
+                    "Danger Zone Warning",
+                    f"This move enters the DANGER zone (predicted air gap: {pred_dist:.1f} mm).\n"
+                    "Do you want to proceed anyway?",
+                    QMessageBox.Yes | QMessageBox.No,
+                    QMessageBox.No,
+                )
+                if reply != QMessageBox.Yes:
+                    return False
+
+        accepted, reason = self.gate.submit_command(self.arm_name, cmd)
+        if not accepted:
+            if "not connected" in reason.lower() or "disconnected" in reason.lower():
+                logger.debug(reason)
+                return True
+            logger.warning(reason)
+            return False
+        return True
+
     def _on_slider_released(self, joint_id: int) -> None:
         """Triggered on slider release (Safe Mode): dispatches motion command."""
         self._active_dragging_joint = None
@@ -719,17 +769,9 @@ class ArmJogWidget(QWidget):
             idx = joint_id - 1
             target_angle = float(self.joint_sliders[idx].value())
 
-            self.joint_val_labels[idx].setText(f"Cur: {target_angle:.1f}°")
-            self.current_angles[idx] = target_angle
+            prev_angle = self.current_angles[idx]
             angles = list(self.current_angles)
-
-            # Update Cartesian XYZ
-            fk = self.kinematics.forward_kinematics(angles, frame="local")
-            self.lbl_x.setText(f"X: {fk.x:.1f} mm")
-            self.lbl_y.setText(f"Y: {fk.y:.1f} mm")
-            self.lbl_z.setText(f"Z: {fk.z:.1f} mm")
-
-            self.joint_angle_commanded.emit(self.arm_name, angles)
+            angles[idx] = target_angle
 
             speed_val = self.spin_speed.value() if hasattr(self, "spin_speed") else 25.0
             cmd = MoveJointsCommand(
@@ -739,7 +781,23 @@ class ArmJogWidget(QWidget):
                 speed_deg_s=speed_val * 1.5,
                 quiet=False,
             )
-            self.gate.submit_command(self.arm_name, cmd)
+            if not self._submit_guarded_move(cmd, angles):
+                self.joint_sliders[idx].blockSignals(True)
+                self.joint_sliders[idx].setValue(int(round(prev_angle)))
+                self.joint_sliders[idx].blockSignals(False)
+                self.joint_val_labels[idx].setText(f"Cur: {prev_angle:.1f}°")
+                return
+
+            self.joint_val_labels[idx].setText(f"Cur: {target_angle:.1f}°")
+            self.current_angles[idx] = target_angle
+
+            # Update Cartesian XYZ
+            fk = self.kinematics.forward_kinematics(angles, frame="local")
+            self.lbl_x.setText(f"X: {fk.x:.1f} mm")
+            self.lbl_y.setText(f"Y: {fk.y:.1f} mm")
+            self.lbl_z.setText(f"Z: {fk.z:.1f} mm")
+
+            self.joint_angle_commanded.emit(self.arm_name, angles)
 
     def _step_cartesian(self, axis: str, direction: int) -> None:
         """Step end-effector along Cartesian axis via IK."""
@@ -753,12 +811,18 @@ class ArmJogWidget(QWidget):
             self.kinematics,
             angles,
             axis=axis_str,
-            step_mm=step_mm,
+            step_size_mm=step_mm,
             rot_step_deg=step_mm,
             frame="local",
         )
 
         if success:
+            speed_val = self.spin_speed.value() if hasattr(self, "spin_speed") else 25.0
+            cart_speed = max(2.0, min(200.0, (speed_val / 100.0) * self.spin_cart_speed.value() * 2.0))
+            cmd = MoveJointsCommand(joint_angles_deg=new_joints, speed_deg_s=cart_speed, speed_pct=speed_val)
+            if not self._submit_guarded_move(cmd, list(new_joints)):
+                return
+
             self.current_angles = list(new_joints)
             for i in range(min(len(new_joints), 6)):
                 self.joint_val_labels[i].setText(f"Cur: {new_joints[i]:.1f}°")
@@ -772,11 +836,6 @@ class ArmJogWidget(QWidget):
             self.lbl_z.setText(f"Z: {fk.z:.1f} mm")
 
             self.joint_angle_commanded.emit(self.arm_name, list(new_joints))
-
-            speed_val = self.spin_speed.value() if hasattr(self, "spin_speed") else 25.0
-            cart_speed = max(2.0, min(200.0, (speed_val / 100.0) * self.spin_cart_speed.value() * 2.0))
-            cmd = MoveJointsCommand(joint_angles_deg=new_joints, speed_deg_s=cart_speed, speed_pct=speed_val)
-            self.gate.submit_command(self.arm_name, cmd)
 
     def _on_symmetric_toggled(self, checked: bool) -> None:
         if checked:
