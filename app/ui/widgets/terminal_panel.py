@@ -263,7 +263,7 @@ class QuadTerminalPanel(QWidget):
                 tokens.insert(1, arm_name)
                 cmd_text = " ".join(tokens)
 
-        from app.core.gate import parse_terminal_command
+        from app.core.gate import SafetyState, parse_terminal_command
         try:
             parsed = parse_terminal_command(cmd_text)
             if not parsed:
@@ -272,6 +272,17 @@ class QuadTerminalPanel(QWidget):
 
             target_arm, command_obj = parsed
             actual_arm = target_arm or arm_name
+            viable, pred_state, pred_dist, viability_reason = self.gate.check_move_viability(
+                actual_arm, command_obj
+            )
+            if not viable:
+                term.append_line(f"[BLOCKED] {viability_reason}")
+                return
+            if self.gate.is_predictive_guard_enabled and pred_state == SafetyState.DANGER:
+                term.append_line(
+                    f"[WARN] DANGER zone predicted (air gap: {pred_dist:.1f} mm) — speed scaled to 80%."
+                )
+
             accepted, reason = self.gate.submit_command(actual_arm, command_obj)
             if accepted:
                 term.append_line(f"[OK] {command_obj.__class__.__name__} dispatched to {actual_arm.upper()}")

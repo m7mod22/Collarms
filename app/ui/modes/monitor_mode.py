@@ -339,9 +339,11 @@ class MonitorMode(QWidget):
     # --------------------------------------------------------------------------
 
     def _build_numbers_tab(self) -> None:
+        from app.ui.theme import configure_scroll_area
+
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setStyleSheet("QScrollArea { border: none; background: transparent; }")
+        configure_scroll_area(scroll)
 
         page = QWidget()
         page_layout = QHBoxLayout(page)
@@ -456,8 +458,11 @@ class MonitorMode(QWidget):
         page_layout.addLayout(ctrl_bar)
 
         # Scrollable area for 14 plots (6 motors + 1 total power per arm)
+        from app.ui.theme import configure_scroll_area
+
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        configure_scroll_area(scroll, repaint_on_scroll=False)
         scroll.viewport().setAttribute(Qt.WA_OpaquePaintEvent)
         content = QWidget()
         content_layout = QHBoxLayout(content)

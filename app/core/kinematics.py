@@ -11,8 +11,10 @@ Zero-Qt architectural layer providing:
 
 from __future__ import annotations
 
+import atexit
 import logging
 import math
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple, Union
 
@@ -21,6 +23,9 @@ from scipy.spatial.transform import Rotation as R
 from scipy.spatial.transform import Slerp
 
 logger = logging.getLogger(__name__)
+
+_IK_EXECUTOR = ThreadPoolExecutor(max_workers=6, thread_name_prefix="IKSolver")
+atexit.register(lambda: _IK_EXECUTOR.shutdown(wait=False))
 
 
 @dataclass
@@ -191,6 +196,18 @@ class ArmKinematics:
         self._t_base = params.base_matrix()
         self._t_base_inv = np.linalg.inv(self._t_base)
 
+        # Precompute constant link origin and tool-flange matrices once
+        self._joint_orig_mats: List[np.ndarray] = []
+        for i in range(6):
+            t_orig = np.eye(4, dtype=float)
+            t_orig[:3, :3] = R.from_euler("xyz", self.GEN3_JOINTS_RPY[i], degrees=False).as_matrix()
+            t_orig[:3, 3] = np.array(self.GEN3_JOINTS_XYZ[i], dtype=float) * 1000.0
+            self._joint_orig_mats.append(t_orig)
+
+        self._ee_mat = np.eye(4, dtype=float)
+        self._ee_mat[:3, :3] = R.from_euler("xyz", self.GEN3_EE_RPY, degrees=False).as_matrix()
+        self._ee_mat[:3, 3] = np.array(self.GEN3_EE_XYZ, dtype=float) * 1000.0
+
     # --- Forward Kinematics ---
 
     def forward_kinematics_transforms(self, joint_angles_deg: List[float]) -> List[np.ndarray]:
@@ -199,10 +216,6 @@ class ArmKinematics:
         transforms = [t_curr.copy()]
 
         for i in range(6):
-            t_orig = np.eye(4, dtype=float)
-            t_orig[:3, :3] = R.from_euler("xyz", self.GEN3_JOINTS_RPY[i], degrees=False).as_matrix()
-            t_orig[:3, 3] = np.array(self.GEN3_JOINTS_XYZ[i]) * 1000.0  # meters -> mm
-
             q_rad = math.radians(joint_angles_deg[i])
             c, s = math.cos(q_rad), math.sin(q_rad)
             r_j = np.array([
@@ -212,14 +225,11 @@ class ArmKinematics:
                 [0.0, 0.0, 0.0, 1.0],
             ], dtype=float)
 
-            t_curr = t_curr @ t_orig @ r_j
+            t_curr = t_curr @ self._joint_orig_mats[i] @ r_j
             transforms.append(t_curr.copy())
 
         # Tool Flange / End-Effector fixed transform
-        t_ee = np.eye(4, dtype=float)
-        t_ee[:3, :3] = R.from_euler("xyz", self.GEN3_EE_RPY, degrees=False).as_matrix()
-        t_ee[:3, 3] = np.array(self.GEN3_EE_XYZ) * 1000.0
-        transforms.append(t_curr @ t_ee)
+        transforms.append(t_curr @ self._ee_mat)
 
         return transforms
 
@@ -235,21 +245,18 @@ class ArmKinematics:
 
     # --- Geometric Jacobian ---
 
-    def compute_jacobian(self, joint_angles_deg: List[float]) -> np.ndarray:
-        """Computes 6x6 geometric Jacobian J where v = J * q_dot (v in mm/s and rad/s)."""
+    def _fk_ee_and_jacobian(self, q_deg: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """Single-pass fast computation of local 4x4 EE transform and 6x6 geometric Jacobian."""
         t_curr = np.eye(4, dtype=float)
-        joint_axes = []
-        joint_origins = []
+        joint_axes: List[np.ndarray] = []
+        joint_origins: List[np.ndarray] = []
 
         for i in range(6):
-            t_orig = np.eye(4, dtype=float)
-            t_orig[:3, :3] = R.from_euler("xyz", self.GEN3_JOINTS_RPY[i], degrees=False).as_matrix()
-            t_orig[:3, 3] = np.array(self.GEN3_JOINTS_XYZ[i]) * 1000.0
-            t_pivot = t_curr @ t_orig
+            t_pivot = t_curr @ self._joint_orig_mats[i]
             joint_axes.append(t_pivot[:3, 2])
             joint_origins.append(t_pivot[:3, 3])
 
-            q_rad = math.radians(joint_angles_deg[i])
+            q_rad = math.radians(float(q_deg[i]))
             c, s = math.cos(q_rad), math.sin(q_rad)
             r_j = np.array([
                 [c, -s, 0.0, 0.0],
@@ -259,18 +266,19 @@ class ArmKinematics:
             ], dtype=float)
             t_curr = t_pivot @ r_j
 
-        t_ee = np.eye(4, dtype=float)
-        t_ee[:3, :3] = R.from_euler("xyz", self.GEN3_EE_RPY, degrees=False).as_matrix()
-        t_ee[:3, 3] = np.array(self.GEN3_EE_XYZ) * 1000.0
-        p_ee = (t_curr @ t_ee)[:3, 3]
+        t_ee = t_curr @ self._ee_mat
+        p_ee = t_ee[:3, 3]
 
         J = np.zeros((6, 6), dtype=float)
         for i in range(6):
-            # Linear velocity contribution: z_i x (p_ee - p_i)
             J[:3, i] = np.cross(joint_axes[i], p_ee - joint_origins[i])
-            # Angular velocity contribution: z_i
             J[3:, i] = joint_axes[i]
 
+        return t_ee, J
+
+    def compute_jacobian(self, joint_angles_deg: List[float]) -> np.ndarray:
+        """Computes 6x6 geometric Jacobian J where v = J * q_dot (v in mm/s and rad/s)."""
+        _, J = self._fk_ee_and_jacobian(np.asarray(joint_angles_deg, dtype=float))
         return J
 
     # --- Inverse Kinematics ---
@@ -284,7 +292,7 @@ class ArmKinematics:
         pos_tolerance_mm: float = 0.5,
         rot_tolerance_rad: float = 0.05,
     ) -> Tuple[bool, List[float], float]:
-        """Solves numerical Inverse Kinematics using Damped Least Squares (DLS).
+        """Solves numerical Inverse Kinematics in parallel across candidate seeds using DLS.
 
         Returns:
             (success: bool, joint_angles_deg: List[float], position_error_mm: float)
@@ -297,16 +305,18 @@ class ArmKinematics:
         else:
             target_local = target_pose
 
-        target_pos = np.array([target_local.x, target_local.y, target_local.z])
-        target_rot = R.from_euler("xyz", [target_local.roll, target_local.pitch, target_local.yaw], degrees=True)
+        target_pos = np.array([target_local.x, target_local.y, target_local.z], dtype=float)
+        target_rot_mat = R.from_euler(
+            "xyz", [target_local.roll, target_local.pitch, target_local.yaw], degrees=True
+        ).as_matrix()
 
         # Check rough reachability
         max_reach = getattr(self.params, "reach_mm", 1176.6) + 50.0
         if np.linalg.norm(target_pos) > max_reach:
             return False, seed_joints or [0.0] * 6, float(np.linalg.norm(target_pos) - max_reach)
 
-        # Candidate seeds to try
-        seeds = []
+        # Candidate seeds to solve in parallel
+        seeds: List[List[float]] = []
         if seed_joints is not None:
             seeds.append(list(seed_joints))
         seeds.extend([
@@ -317,69 +327,79 @@ class ArmKinematics:
             [-45.0, -20.0, 45.0, 0.0, -25.0, 0.0],
         ])
 
-        best_err = float("inf")
-        best_q: List[float] = seeds[0]
+        damping_sq = 0.08 ** 2
+        eye6 = np.eye(6, dtype=float)
+        limits = self.params.joint_limits
+        seed_ref = np.array(seed_joints, dtype=float) if seed_joints is not None else None
 
-        damping = 0.08  # DLS damping factor lambda
-
-        for seed in seeds:
+        def _solve_seed(seed: List[float]) -> Tuple[bool, List[float], float, float, float]:
             q = np.array(seed, dtype=float)
+            local_best_err = float("inf")
+            local_best_pos_err = float("inf")
+            local_best_q = q.tolist()
 
             for _ in range(max_iterations):
-                # Clamp within joint limits
                 for i in range(6):
-                    lo, hi = self.params.joint_limits[i]
-                    q[i] = max(lo, min(hi, q[i]))
+                    lo, hi = limits[i]
+                    if q[i] < lo:
+                        q[i] = lo
+                    elif q[i] > hi:
+                        q[i] = hi
 
-                fk_pose = self.forward_kinematics(q.tolist(), frame="local")
-                current_pos = np.array([fk_pose.x, fk_pose.y, fk_pose.z])
-                current_rot = R.from_euler("xyz", [fk_pose.roll, fk_pose.pitch, fk_pose.yaw], degrees=True)
-
-                # Position error (mm)
-                pos_err = target_pos - current_pos
+                t_ee, J = self._fk_ee_and_jacobian(q)
+                pos_err = target_pos - t_ee[:3, 3]
                 pos_err_norm = float(np.linalg.norm(pos_err))
 
-                # Orientation error (rotvec in rad)
-                r_diff = target_rot * current_rot.inv()
-                rot_err = r_diff.as_rotvec()
+                r_diff_mat = target_rot_mat @ t_ee[:3, :3].T
+                rot_err = R.from_matrix(r_diff_mat).as_rotvec()
                 rot_err_norm = float(np.linalg.norm(rot_err))
 
                 total_err = pos_err_norm + rot_err_norm * 10.0
-                if total_err < best_err:
-                    best_err = total_err
-                    best_q = q.tolist()
+                if total_err < local_best_err:
+                    local_best_err = total_err
+                    local_best_pos_err = pos_err_norm
+                    local_best_q = q.tolist()
 
                 if pos_err_norm < pos_tolerance_mm and rot_err_norm < rot_tolerance_rad:
-                    return True, q.tolist(), pos_err_norm
+                    q_list = q.tolist()
+                    disp = float(np.linalg.norm(q - seed_ref)) if seed_ref is not None else 0.0
+                    return True, q_list, pos_err_norm, total_err, disp
 
-                # Error vector e = [dx, dy, dz, wx, wy, wz]
                 e = np.concatenate([pos_err, rot_err])
-
-                # Geometric Jacobian
-                J = self.compute_jacobian(q.tolist())
-
-                # Damped Least Squares: dq = J^T (J J^T + lambda^2 I)^-1 e
-                A = J @ J.T + (damping ** 2) * np.eye(6)
+                A = J @ J.T + damping_sq * eye6
                 dq_rad = J.T @ np.linalg.solve(A, e)
-
-                # Convert dq to degrees
                 dq_deg = np.degrees(dq_rad)
 
-                # Limit step size per iteration to avoid divergence (max 15 deg per step)
-                max_step = 15.0
-                step_norm = np.linalg.norm(dq_deg)
-                if step_norm > max_step:
-                    dq_deg = (dq_deg / step_norm) * max_step
+                step_norm = float(np.linalg.norm(dq_deg))
+                if step_norm > 15.0:
+                    dq_deg = (dq_deg / step_norm) * 15.0
 
                 q += dq_deg
 
-        # If loop finishes without returning, check if best found is within acceptable loose threshold
-        final_fk = self.forward_kinematics(best_q, frame="local")
-        final_pos = np.array([final_fk.x, final_fk.y, final_fk.z])
-        final_err = float(np.linalg.norm(target_pos - final_pos))
+            disp = float(np.linalg.norm(np.array(local_best_q) - seed_ref)) if seed_ref is not None else 0.0
+            return (
+                local_best_pos_err <= pos_tolerance_mm,
+                local_best_q,
+                local_best_pos_err,
+                local_best_err,
+                disp,
+            )
 
-        success = final_err <= pos_tolerance_mm
-        return success, best_q, final_err
+        # Solve all candidate seeds in parallel
+        results = list(_IK_EXECUTOR.map(_solve_seed, seeds))
+
+        # Prefer converged solution closest to seed_joints (keeps arm configuration smooth);
+        # otherwise fall back to lowest total error
+        converged = [r for r in results if r[0]]
+        if converged:
+            if seed_ref is not None:
+                best = min(converged, key=lambda r: (r[4], r[3]))
+            else:
+                best = min(converged, key=lambda r: r[3])
+            return True, best[1], best[2]
+
+        best = min(results, key=lambda r: r[3])
+        return best[2] <= pos_tolerance_mm, best[1], best[2]
 
 
 # --- Cartesian Jogging ---

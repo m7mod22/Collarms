@@ -37,11 +37,12 @@ class ManualJogMode(QWidget):
         self.sub_tabs = QTabWidget(self)
 
         from PySide6.QtWidgets import QScrollArea
+        from app.ui.theme import configure_scroll_area
 
         # Tab 1: Direct manual jog (wrapped in QScrollArea for smooth scrolling)
         scroll_jog = QScrollArea()
         scroll_jog.setWidgetResizable(True)
-        scroll_jog.setStyleSheet("QScrollArea { border: none; background: transparent; }")
+        configure_scroll_area(scroll_jog)
         self.jog_panel = JogPanel(gate=gate, arm_links=arm_links, parent=self)
         scroll_jog.setWidget(self.jog_panel)
         self.sub_tabs.addTab(scroll_jog, "Direct manual jog")

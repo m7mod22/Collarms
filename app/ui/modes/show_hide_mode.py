@@ -65,9 +65,11 @@ class ShowHideMode(QWidget):
         # ======================================================================
         # Tab 1: Show & Hide
         # ======================================================================
+        from app.ui.theme import configure_scroll_area
+
         scroll_show_hide = QScrollArea()
         scroll_show_hide.setWidgetResizable(True)
-        scroll_show_hide.setStyleSheet("QScrollArea { border: none; background: transparent; }")
+        configure_scroll_area(scroll_show_hide)
 
         show_hide_container = QWidget()
         show_hide_layout = QVBoxLayout(show_hide_container)
@@ -186,7 +188,7 @@ class ShowHideMode(QWidget):
         # ======================================================================
         scroll_safety = QScrollArea()
         scroll_safety.setWidgetResizable(True)
-        scroll_safety.setStyleSheet("QScrollArea { border: none; background: transparent; }")
+        configure_scroll_area(scroll_safety)
 
         safety_container = QWidget()
         safety_tab_layout = QVBoxLayout(safety_container)
@@ -206,10 +208,66 @@ class ShowHideMode(QWidget):
             is_guard_on = self.main_window.gate.is_predictive_guard_enabled
         self.predictive_guard_chk.setChecked(is_guard_on)
         self.predictive_guard_chk.setToolTip(
-            "Pre-check target poses and jogs before moving; blocks commands that would cause a collision."
+            "Predictive Guard Permissions & Behavior:\n"
+            "• Pre-checks target joint poses, 0.2s jog lookahead, Home, and symmetric follower moves before dispatching.\n"
+            "• Blocks moves predicted to enter COLLISION (≤50 mm air gap) before hardware moves.\n"
+            "• Automatically scales speed down in CLOSE (0.6×, ≤150 mm) and DANGER (0.8×, ≤90 mm) zones.\n"
+            "• Requests confirmation before moving into the DANGER zone (unless Expert Mode is enabled)."
         )
         self.predictive_guard_chk.setStyleSheet("color: #e2e8f0; font-weight: 600; font-size: 12px;")
         safety_layout.addWidget(self.predictive_guard_chk)
+
+        self.expert_mode_chk = QCheckBox(
+            "Expert Mode (Live Slider Drag & Direct Unprompted Control without Warnings)"
+        )
+        gate = getattr(self.main_window, "gate", None)
+        is_expert_on = gate.is_expert_mode_enabled if gate is not None else False
+        self.expert_mode_chk.setChecked(is_expert_on)
+        self.expert_mode_chk.setToolTip(
+            "Expert Mode Permissions (master switch — customize each ability below):\n"
+            "• Live Slider Drag (25 Hz): Joint sliders stream motion continuously while dragging instead of waiting for mouse release.\n"
+            "• Skip Danger Zone Confirmations: Moves entering the DANGER zone (50–90 mm) execute immediately without confirmation popups.\n"
+            "• Suppress Modal Warning Popups: Rejected/blocked moves are logged silently without interrupting control with warning dialogs.\n\n"
+            "Safety Note: Hardware E-Stop and Predictive Guard collision STOP (≤50 mm) remain enforced unless Predictive Guard is unchecked."
+        )
+        self.expert_mode_chk.setStyleSheet("color: #fbd38d; font-weight: 700; font-size: 12px;")
+        safety_layout.addWidget(self.expert_mode_chk)
+
+        # Indented per-capability checkboxes under Expert Mode
+        self.expert_caps_container = QWidget()
+        caps_layout = QVBoxLayout(self.expert_caps_container)
+        caps_layout.setContentsMargins(24, 2, 0, 4)
+        caps_layout.setSpacing(6)
+
+        self.expert_live_drag_chk = QCheckBox("Live Slider Drag (25 Hz continuous motion while dragging)")
+        self.expert_live_drag_chk.setChecked(gate.is_expert_live_drag_enabled if gate is not None else False)
+        self.expert_live_drag_chk.setToolTip(
+            "Permission: Streams joint slider movements at 25 Hz while dragging instead of waiting for slider release."
+        )
+        self.expert_live_drag_chk.setStyleSheet("color: #e2e8f0; font-size: 11px;")
+
+        self.expert_skip_danger_chk = QCheckBox("Skip Danger Zone Confirmation Popups (50–90 mm)")
+        self.expert_skip_danger_chk.setChecked(
+            gate.is_expert_skip_danger_confirm_enabled if gate is not None else False
+        )
+        self.expert_skip_danger_chk.setToolTip(
+            "Permission: Executes moves entering the DANGER zone (50–90 mm air gap) directly without asking for confirmation."
+        )
+        self.expert_skip_danger_chk.setStyleSheet("color: #e2e8f0; font-size: 11px;")
+
+        self.expert_suppress_warn_chk = QCheckBox("Suppress Blocking Warning Popups")
+        self.expert_suppress_warn_chk.setChecked(
+            gate.is_expert_suppress_warnings_enabled if gate is not None else False
+        )
+        self.expert_suppress_warn_chk.setToolTip(
+            "Permission: Logs blocked/collision-rejected moves quietly instead of interrupting control with modal warning dialogs."
+        )
+        self.expert_suppress_warn_chk.setStyleSheet("color: #e2e8f0; font-size: 11px;")
+
+        caps_layout.addWidget(self.expert_live_drag_chk)
+        caps_layout.addWidget(self.expert_skip_danger_chk)
+        caps_layout.addWidget(self.expert_suppress_warn_chk)
+        safety_layout.addWidget(self.expert_caps_container)
 
         safety_tab_layout.addWidget(section_safety)
         safety_tab_layout.addStretch()
@@ -228,12 +286,49 @@ class ShowHideMode(QWidget):
         self.radio_teach_side.toggled.connect(self._on_teach_orientation_changed)
         self.radio_teach_stack.toggled.connect(self._on_teach_orientation_changed)
         self.predictive_guard_chk.toggled.connect(self._on_predictive_guard_toggled)
+        self.expert_mode_chk.toggled.connect(self._on_expert_mode_toggled)
+        self.expert_live_drag_chk.toggled.connect(
+            lambda checked: self._on_expert_capability_toggled("live_drag", checked)
+        )
+        self.expert_skip_danger_chk.toggled.connect(
+            lambda checked: self._on_expert_capability_toggled("skip_danger_confirm", checked)
+        )
+        self.expert_suppress_warn_chk.toggled.connect(
+            lambda checked: self._on_expert_capability_toggled("suppress_warnings", checked)
+        )
 
     def _on_predictive_guard_toggled(self, checked: bool) -> None:
         if hasattr(self.main_window, "_on_predictive_guard_toggled"):
             self.main_window._on_predictive_guard_toggled(checked)
         elif hasattr(self.main_window, "gate") and self.main_window.gate is not None:
             self.main_window.gate.set_predictive_guard(checked)
+
+    def _on_expert_mode_toggled(self, checked: bool) -> None:
+        for chk in (self.expert_live_drag_chk, self.expert_skip_danger_chk, self.expert_suppress_warn_chk):
+            chk.blockSignals(True)
+            chk.setChecked(checked)
+            chk.blockSignals(False)
+
+        if hasattr(self.main_window, "_on_expert_mode_toggled"):
+            self.main_window._on_expert_mode_toggled(checked)
+        elif hasattr(self.main_window, "gate") and self.main_window.gate is not None:
+            self.main_window.gate.set_expert_mode(checked)
+
+    def _on_expert_capability_toggled(self, capability: str, checked: bool) -> None:
+        if hasattr(self.main_window, "_on_expert_capability_toggled"):
+            self.main_window._on_expert_capability_toggled(capability, checked)
+        elif hasattr(self.main_window, "gate") and self.main_window.gate is not None:
+            self.main_window.gate.set_expert_capability(capability, checked)
+
+        any_on = (
+            self.expert_live_drag_chk.isChecked()
+            or self.expert_skip_danger_chk.isChecked()
+            or self.expert_suppress_warn_chk.isChecked()
+        )
+        if any_on != self.expert_mode_chk.isChecked():
+            self.expert_mode_chk.blockSignals(True)
+            self.expert_mode_chk.setChecked(any_on)
+            self.expert_mode_chk.blockSignals(False)
 
     def _on_ros_toggled(self, checked: bool) -> None:
         show_ros = self.radio_ros_show.isChecked()

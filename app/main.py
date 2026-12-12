@@ -136,7 +136,10 @@ def main() -> int:
     if icon_path.exists():
         app.setWindowIcon(QIcon(str(icon_path)))
 
-    # Apply Dark Industrial Theme
+    # Apply Dark Industrial Theme & Palette (prevents light/white fallback framing)
+    from app.ui.theme import apply_dark_palette
+
+    apply_dark_palette(app)
     stylesheet = load_stylesheet()
     if stylesheet:
         app.setStyleSheet(stylesheet)

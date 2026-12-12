@@ -189,6 +189,15 @@ class RosClientBridge:
         self._ros_available = False
         self._ros_safety_state: Optional[SafetyState] = None
         self.gate.set_collision_predictor(self.predict_safety_state)
+        if hasattr(self.gate, "set_pair_collision_predictor"):
+            self.gate.set_pair_collision_predictor(self.predict_pair_safety_state)
+
+    def predict_pair_safety_state(
+        self, q_a_deg: List[float], q_b_deg: List[float]
+    ) -> Tuple[SafetyState, float]:
+        """Predicts safety state and air-gap distance for an explicit (arm_a, arm_b) pose pair."""
+        dist = self.calc.compute_minimum_distance_mm(list(q_a_deg), list(q_b_deg))
+        return self.calc.evaluate_safety_state(dist), dist
 
     def predict_safety_state(
         self, arm_name: str, target_joints_deg: List[float]

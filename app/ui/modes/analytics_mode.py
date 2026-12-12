@@ -223,9 +223,11 @@ class AnalyticsMode(QWidget):
         root_layout = QVBoxLayout(self)
         root_layout.setContentsMargins(0, 0, 0, 0)
 
+        from app.ui.theme import configure_scroll_area
+
         self.scroll_area = QScrollArea(self)
         self.scroll_area.setWidgetResizable(True)
-        self.scroll_area.setStyleSheet("QScrollArea { border: none; background: transparent; }")
+        configure_scroll_area(self.scroll_area)
 
         scroll_content = QWidget()
         scroll_content.setMinimumWidth(850)
@@ -287,7 +289,7 @@ class AnalyticsMode(QWidget):
         # Upper Container: 12-Motor Diagnostic Matrix inside Scroll Area
         scroll_area = QScrollArea()
         scroll_area.setWidgetResizable(True)
-        scroll_area.setStyleSheet("QScrollArea { border: none; background: transparent; }")
+        configure_scroll_area(scroll_area)
 
         matrix_widget = QWidget()
         matrix_layout = QHBoxLayout(matrix_widget)

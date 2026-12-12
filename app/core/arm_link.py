@@ -279,6 +279,9 @@ class FakeArmLink(BaseArmLink):
 
         self._active_seq: int = 0
         self._quiet_move: bool = False
+        self._move_start_angles: List[float] = list(self.current_angles)
+        self._move_max_delta: float = 0.0
+        self._move_progress: float = 1.0
 
         # Realistic NEMA 17 profiles at 12V:
         # Load differs by kinematic joint (J2/J3 hold gravity torque, J1 swings inertia, J4-J6 wrist/tool)
@@ -385,6 +388,13 @@ class FakeArmLink(BaseArmLink):
                 else:
                     self.speed_deg_s = command.speed_deg_s
 
+                self._move_start_angles = list(self.current_angles)
+                self._move_max_delta = max(
+                    (abs(self.target_angles[i] - self._move_start_angles[i]) for i in range(self.joint_count)),
+                    default=0.0,
+                )
+                self._move_progress = 1.0 if self._move_max_delta <= 1e-6 else 0.0
+
                 # Zero out jogging
                 self.jog_velocities = [0.0] * self.joint_count
                 self.state = ArmState.MOVING
@@ -398,6 +408,9 @@ class FakeArmLink(BaseArmLink):
             elif isinstance(command, SetZeroCommand):
                 self.current_angles = [0.0] * self.joint_count
                 self.target_angles = [0.0] * self.joint_count
+                self._move_start_angles = [0.0] * self.joint_count
+                self._move_max_delta = 0.0
+                self._move_progress = 1.0
                 self._notify(AckResponse(command="SET_ZERO", message=f"Seq {command.seq}", seq=command.seq))
                 return True
 
@@ -412,6 +425,9 @@ class FakeArmLink(BaseArmLink):
 
             elif isinstance(command, StopCommand):
                 self.target_angles = list(self.current_angles)
+                self._move_start_angles = list(self.current_angles)
+                self._move_max_delta = 0.0
+                self._move_progress = 1.0
                 self.jog_velocities = [0.0] * self.joint_count
                 self.state = ArmState.STOPPED
                 self._notify(AckResponse(command="STOP", message="Controlled stop executed"))
@@ -420,6 +436,12 @@ class FakeArmLink(BaseArmLink):
             elif isinstance(command, HomeCommand):
                 self.target_angles = [0.0] * self.joint_count
                 self.speed_deg_s = 20.0
+                self._move_start_angles = list(self.current_angles)
+                self._move_max_delta = max(
+                    (abs(self.target_angles[i] - self._move_start_angles[i]) for i in range(self.joint_count)),
+                    default=0.0,
+                )
+                self._move_progress = 1.0 if self._move_max_delta <= 1e-6 else 0.0
                 self.state = ArmState.HOMING
                 self._notify(AckResponse(command="HOME", message="Homing started"))
                 return True
@@ -490,16 +512,24 @@ class FakeArmLink(BaseArmLink):
                 max_step = effective_speed * dt
 
                 if self.state in (ArmState.MOVING, ArmState.HOMING):
-                    all_reached = True
+                    if self._move_max_delta <= 1e-6:
+                        self._move_progress = 1.0
+                    else:
+                        self._move_progress = min(
+                            1.0,
+                            self._move_progress + (max_step / self._move_max_delta),
+                        )
+
+                    p = self._move_progress
+                    smooth = 3.0 * (p ** 2) - 2.0 * (p ** 3)
                     for i in range(self.joint_count):
-                        diff = self.target_angles[i] - self.current_angles[i]
-                        if abs(diff) <= max_step:
+                        if p >= 1.0:
                             self.current_angles[i] = self.target_angles[i]
                         else:
-                            all_reached = False
-                            self.current_angles[i] += max_step if diff > 0 else -max_step
+                            start_a = self._move_start_angles[i]
+                            self.current_angles[i] = start_a + (self.target_angles[i] - start_a) * smooth
 
-                    if all_reached:
+                    if self._move_progress >= 1.0:
                         self.state = ArmState.IDLE
                         if not self._quiet_move and self._active_seq > 0:
                             to_notify.append(AchievedResponse(seq=self._active_seq))

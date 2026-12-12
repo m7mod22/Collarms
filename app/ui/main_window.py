@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMainWindow,
     QMenu,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QSlider,
@@ -88,6 +89,11 @@ class MainWindow(QMainWindow):
             logo_path = Path(__file__).parent / "resources" / "icon.png"
         if logo_path.exists():
             self.setWindowIcon(QIcon(str(logo_path)))
+
+        from PySide6.QtWidgets import QApplication
+        from app.ui.theme import apply_dark_palette
+        apply_dark_palette(QApplication.instance())
+        apply_dark_palette(self)
 
         self.arm_a_pos_labels: list = []
         self.arm_b_pos_labels: list = []
@@ -437,6 +443,16 @@ class MainWindow(QMainWindow):
         self.gate.set_predictive_guard(checked)
         self._log_message(f"[GATE] Predictive Collision Guard {'ENABLED' if checked else 'DISABLED'}.")
 
+    @Slot(bool)
+    def _on_expert_mode_toggled(self, checked: bool) -> None:
+        self.gate.set_expert_mode(checked)
+        self._log_message(f"[GATE] Expert Mode {'ENABLED' if checked else 'DISABLED'}.")
+
+    @Slot(str, bool)
+    def _on_expert_capability_toggled(self, capability: str, checked: bool) -> None:
+        self.gate.set_expert_capability(capability, checked)
+        self._log_message(f"[GATE] Expert capability '{capability}' {'ENABLED' if checked else 'DISABLED'}.")
+
     @Slot(str, bool, float)
     def _on_safety_changed(self, state: str, estop: bool, min_dist: float) -> None:
         old_state = getattr(self, "_last_safety_state", None)
@@ -650,6 +666,34 @@ class MainWindow(QMainWindow):
         if self.mode_tabs.currentIndex() != 2:
             self.terminal_panel.set_layout_mode(mode)
 
+    def _submit_ui_move(self, arm_name: str, cmd: MoveJointsCommand) -> tuple[bool, str]:
+        """Check move viability via CommandGate before submitting UI-level moves."""
+        suppress_warn = self.gate.is_expert_suppress_warnings_enabled
+        skip_danger = self.gate.is_expert_skip_danger_confirm_enabled
+        viable, pred_state, pred_dist, reason = self.gate.check_move_viability(
+            arm_name, cmd, require_connected=False
+        )
+        if not viable:
+            if not suppress_warn and self.gate.is_predictive_guard_enabled and (
+                pred_state == SafetyState.STOP or "Predictive Guard" in reason
+            ):
+                QMessageBox.warning(self, "Collision Predicted", reason)
+            return False, reason
+
+        if not skip_danger and self.gate.is_predictive_guard_enabled and pred_state == SafetyState.DANGER:
+            reply = QMessageBox.question(
+                self,
+                "Danger Zone Warning",
+                f"This move enters the DANGER zone (predicted air gap: {pred_dist:.1f} mm).\n"
+                "Do you want to proceed anyway?",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if reply != QMessageBox.Yes:
+                return False, "Cancelled by operator in DANGER zone warning."
+
+        return self.gate.submit_command(arm_name, cmd)
+
     def _on_jog_clicked(self, arm_name: str, joint_id: int, step_deg: float) -> None:
         """Jog a joint by submitting a relative increment through the gate."""
         link = self.arm_links.get(arm_name)
@@ -664,7 +708,7 @@ class MainWindow(QMainWindow):
             target[idx] += step_deg
 
         cmd = MoveJointsCommand(joint_angles_deg=target, speed_deg_s=35.0)
-        accepted, reason = self.gate.submit_command(arm_name, cmd)
+        accepted, reason = self._submit_ui_move(arm_name, cmd)
 
         if accepted:
             self._log_message(f"[{arm_name.upper()}] Commanded J{joint_id} to {target[idx]:.1f}°")
@@ -673,7 +717,7 @@ class MainWindow(QMainWindow):
 
     def _on_move_zero(self, arm_name: str) -> None:
         cmd = MoveJointsCommand(joint_angles_deg=[0.0] * 6, speed_deg_s=25.0)
-        accepted, reason = self.gate.submit_command(arm_name, cmd)
+        accepted, reason = self._submit_ui_move(arm_name, cmd)
         if accepted:
             self._log_message(f"[{arm_name.upper()}] Moving all joints to 0.0°")
         else:

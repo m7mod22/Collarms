@@ -42,7 +42,7 @@ from PySide6.QtWidgets import (
 from app.core.arm_link import BaseArmLink
 from app.core.gate import CommandGate
 from app.core.kinematics import ArmKinematicParams, ArmKinematics, cartesian_jog
-from app.core.protocol import MoveJointsCommand
+from app.core.protocol import ArmState, MoveJointsCommand
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +76,16 @@ class ArmJogWidget(QWidget):
         self.kinematics = ArmKinematics(ArmKinematicParams(arm_name=arm_name))
         self.current_angles: List[float] = [0.0] * 6
         self._active_dragging_joint: Optional[int] = None
+        self._danger_confirmed_for_drag: bool = False
+        self._collision_warned_for_drag: bool = False
+        self._last_accepted_drag_angle: Optional[float] = None
+        self._danger_popup_interrupted_drag: bool = False
+        self._pending_collision_notice_dist: Optional[float] = None
+        self._normal_drag_origin_angle: Optional[float] = None
+
+        from app.ui.theme import apply_dark_palette
+        apply_dark_palette(self)
+        self.setAutoFillBackground(True)
 
         self._build_ui()
 
@@ -91,26 +101,9 @@ class ArmJogWidget(QWidget):
         layout_joints.setContentsMargins(8, 12, 8, 8)
         layout_joints.setSpacing(8)
 
-        # Mode selector row (Safe Mode vs Expert Mode + Home Arm Button)
+        # Quick Home Arm Button row (Expert/Safe mode moved to Options -> Safety Options)
         mode_row = QHBoxLayout()
         mode_row.setContentsMargins(4, 0, 4, 4)
-        mode_lbl = QLabel("Jog Execution:")
-        mode_lbl.setStyleSheet("font-weight: 700; color: #a0aec0; font-size: 11px;")
-        mode_row.addWidget(mode_lbl)
-
-        self.combo_jog_mode = QComboBox()
-        self.combo_jog_mode.addItems(["Safe Mode (Release to Move)", "Expert Mode (Live Drag)"])
-        self.combo_jog_mode.setStyleSheet("""
-            QComboBox {
-                padding: 3px 8px;
-                font-weight: 600;
-                font-size: 11px;
-                background-color: #1e2433;
-                border: 1px solid #3d4a66;
-                border-radius: 4px;
-            }
-        """)
-        mode_row.addWidget(self.combo_jog_mode)
         mode_row.addStretch()
 
         self.btn_home_arm = QPushButton(f"🏠 Home {self.arm_name.upper()}")
@@ -124,6 +117,7 @@ class ArmJogWidget(QWidget):
                 font-size: 11px;
                 font-weight: 700;
                 padding: 3px 10px;
+                outline: none;
             }
             QPushButton:hover {
                 background-color: #3182ce;
@@ -151,6 +145,11 @@ class ArmJogWidget(QWidget):
         self.slider_speed.setValue(25)  # Safe default 25%
         self.slider_speed.setToolTip("Overall speed limit for all manual jog moves (sliders, cartesian, goto, step)")
         self.slider_speed.setStyleSheet("""
+            QSlider {
+                background: transparent;
+                outline: none;
+                border: none;
+            }
             QSlider::groove:horizontal {
                 height: 6px;
                 background: #232a3b;
@@ -221,6 +220,9 @@ class ArmJogWidget(QWidget):
                     border: 1px solid #283042;
                     border-radius: 8px;
                 }}
+                QFrame#joint_card_{i} QLabel {{
+                    background: transparent;
+                }}
             """)
             card_layout = QVBoxLayout(card)
             card_layout.setContentsMargins(10, 8, 10, 8)
@@ -265,6 +267,11 @@ class ArmJogWidget(QWidget):
             slider.setRange(-180, 180)
             slider.setValue(0)
             slider.setStyleSheet("""
+                QSlider {
+                    background: transparent;
+                    outline: none;
+                    border: none;
+                }
                 QSlider::groove:horizontal {
                     height: 6px;
                     background: #232a3b;
@@ -311,6 +318,7 @@ class ArmJogWidget(QWidget):
                     font-size: 14px;
                     font-weight: bold;
                     padding: 0px;
+                    outline: none;
                 }
                 QPushButton:hover {
                     background-color: #3182ce;
@@ -337,6 +345,7 @@ class ArmJogWidget(QWidget):
                     font-size: 14px;
                     font-weight: bold;
                     padding: 0px;
+                    outline: none;
                 }
                 QPushButton:hover {
                     background-color: #3182ce;
@@ -413,6 +422,7 @@ class ArmJogWidget(QWidget):
                     font-size: 11px;
                     font-weight: 700;
                     padding: 2px 8px;
+                    outline: none;
                 }
                 QPushButton:hover {
                     background-color: #3182ce;
@@ -470,6 +480,7 @@ class ArmJogWidget(QWidget):
                 font-size: 11px;
                 font-weight: 700;
                 padding: 2px 4px;
+                outline: none;
             }
             QPushButton:hover {
                 background-color: #3182ce;
@@ -580,11 +591,24 @@ class ArmJogWidget(QWidget):
             return list(link.current_angles)
         return [0.0] * 6
 
+    def _get_effective_target_angles(self) -> List[float]:
+        """Return effective 6-joint angles, preserving active in-flight targets for moving joints."""
+        angles = list(self._get_current_angles())
+        while len(angles) < 6:
+            angles.append(0.0)
+        link = self.arm_links.get(self.arm_name)
+        if link is not None and link.is_connected and getattr(link, "state", None) in (ArmState.MOVING, ArmState.HOMING):
+            active = getattr(link, "target_angles", None)
+            if active and len(active) >= 6:
+                return list(active[:6])
+        return angles[:6]
+
     def _on_home_arm_clicked(self) -> None:
         """Home all joints of this arm to 0.0° at the chosen arm jog speed."""
         self._active_dragging_joint = None
         self._pending_drag_joint = None
         self._pending_drag_val = None
+        self._normal_drag_origin_angle = None
         speed_val = self.spin_speed.value() if hasattr(self, "spin_speed") else 25.0
         accepted, _ = self.gate.home_arm(self.arm_name, joint_id=0, speed_pct=speed_val)
         link = self.arm_links.get(self.arm_name)
@@ -599,7 +623,7 @@ class ArmJogWidget(QWidget):
         target_deg = max(-180.0, min(180.0, current_deg + step_deg))
 
         prev_angle = current_deg
-        angles = list(self.current_angles)
+        angles = self._get_effective_target_angles()
         angles[idx] = target_deg
 
         speed_val = self.spin_speed.value() if hasattr(self, "spin_speed") else 25.0
@@ -641,7 +665,7 @@ class ArmJogWidget(QWidget):
         idx = joint_id - 1
         target_deg = self.joint_goto_inputs[idx].value()
         prev_angle = self.current_angles[idx]
-        angles = list(self.current_angles)
+        angles = self._get_effective_target_angles()
         angles[idx] = target_deg
 
         speed_val = self.spin_speed.value() if hasattr(self, "spin_speed") else 25.0
@@ -677,13 +701,111 @@ class ArmJogWidget(QWidget):
 
         self.joint_angle_commanded.emit(self.arm_name, angles)
 
+    def _release_active_slider_drag(self) -> None:
+        """Force-releases any active QSlider mouse grab/pressed state before opening modal popups."""
+        self._drag_timer.stop()
+        self._active_dragging_joint = None
+        self._pending_drag_joint = None
+        self._pending_drag_val = None
+        self._pending_collision_notice_dist = None
+        from PySide6.QtCore import QEvent, QPointF
+        from PySide6.QtGui import QMouseEvent
+        from PySide6.QtWidgets import QApplication
+
+        for slider in self.joint_sliders:
+            if slider.isSliderDown() or slider.mouseGrabber() is slider:
+                slider.setSliderDown(False)
+                pos = QPointF(slider.rect().center())
+                global_pos = QPointF(slider.mapToGlobal(slider.rect().center()))
+                release_ev = QMouseEvent(
+                    QEvent.Type.MouseButtonRelease,
+                    pos,
+                    global_pos,
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.NoButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+                slider.blockSignals(True)
+                try:
+                    QApplication.sendEvent(slider, release_ev)
+                finally:
+                    slider.blockSignals(False)
+                slider.releaseMouse()
+
+    def _clamp_viable_joint_angle(
+        self, joint_id: int, target_val: int, anchor_val: float
+    ) -> Tuple[int, bool, Optional[object], float]:
+        """Clamps target_val to the farthest non-STOP angle (max Danger Zone edge) between anchor_val and target_val."""
+        from app.core.gate import SafetyState
+
+        idx = joint_id - 1
+        base_angles = list(self.current_angles)
+
+        def _eval(deg: int):
+            test_angles = list(base_angles)
+            test_angles[idx] = float(deg)
+            cmd = MoveJointsCommand(joint_angles_deg=test_angles, targets_dict={joint_id: float(deg)}, quiet=True)
+            return self.gate.check_move_viability(self.arm_name, cmd, require_connected=False)
+
+        viable, pred_state, pred_dist, _ = _eval(target_val)
+        if viable or pred_state != SafetyState.STOP:
+            return target_val, False, pred_state, pred_dist
+
+        anchor_int = int(round(anchor_val))
+        if anchor_int == target_val:
+            return anchor_int, True, pred_state, pred_dist
+
+        anchor_ok, _, _, _ = _eval(anchor_int)
+        if not anchor_ok:
+            return anchor_int, True, pred_state, pred_dist
+
+        lo_viable = anchor_int
+        hi_blocked = target_val
+        while abs(hi_blocked - lo_viable) > 1:
+            mid = (lo_viable + hi_blocked) // 2
+            mid_ok, _, _, _ = _eval(mid)
+            if mid_ok:
+                lo_viable = mid
+            else:
+                hi_blocked = mid
+        return lo_viable, True, SafetyState.STOP, pred_dist
+
     def _on_slider_pressed(self, joint_id: int) -> None:
         """Triggered when user presses/starts dragging slider: tracks active interaction."""
         self._active_dragging_joint = joint_id
+        if self._danger_popup_interrupted_drag:
+            self._danger_popup_interrupted_drag = False
+        else:
+            self._danger_confirmed_for_drag = False
+        self._collision_warned_for_drag = False
+        self._pending_collision_notice_dist = None
+        self._last_accepted_drag_angle = self.current_angles[joint_id - 1]
+        self._normal_drag_origin_angle = self.current_angles[joint_id - 1]
 
     def _on_slider_value_changed(self, joint_id: int, value: int) -> None:
         """Triggered live on slider drag: updates Current Angle readout immediately (leaves Target box untouched)."""
         idx = joint_id - 1
+        prev_angle = self.current_angles[idx]
+        if self._last_accepted_drag_angle is None:
+            self._last_accepted_drag_angle = prev_angle
+        if self._normal_drag_origin_angle is None:
+            self._normal_drag_origin_angle = prev_angle
+        anchor_val = self._last_accepted_drag_angle
+
+        if self.gate.is_expert_live_drag_enabled and self.gate.is_predictive_guard_enabled:
+            clamped_int, was_clamped, _, stop_dist = self._clamp_viable_joint_angle(
+                joint_id, value, anchor_val
+            )
+            if was_clamped:
+                self._pending_collision_notice_dist = stop_dist
+                if clamped_int != value:
+                    self.joint_sliders[idx].blockSignals(True)
+                    self.joint_sliders[idx].setValue(clamped_int)
+                    self.joint_sliders[idx].blockSignals(False)
+                    value = clamped_int
+            else:
+                self._pending_collision_notice_dist = None
+
         val_float = float(value)
         if self.joint_sliders[idx].isSliderDown():
             self._active_dragging_joint = joint_id
@@ -700,7 +822,7 @@ class ArmJogWidget(QWidget):
         self.lbl_y.setText(f"Y: {fk.y:.1f} mm")
         self.lbl_z.setText(f"Z: {fk.z:.1f} mm")
 
-        if hasattr(self, "combo_jog_mode") and self.combo_jog_mode.currentIndex() == 1:
+        if self.gate.is_expert_live_drag_enabled:
             self._pending_drag_joint = joint_id
             self._pending_drag_val = val_float
             self.joint_angle_commanded.emit(self.arm_name, list(self.current_angles))
@@ -712,9 +834,14 @@ class ArmJogWidget(QWidget):
         if self._pending_drag_joint is not None and self._pending_drag_val is not None:
             joint_id = self._pending_drag_joint
             target_angle = self._pending_drag_val
-            angles = self._get_current_angles()
+            notice_dist = self._pending_collision_notice_dist
+            self._pending_drag_joint = None
+            self._pending_drag_val = None
+            self._pending_collision_notice_dist = None
+            self._drag_timer.stop()
+
+            angles = self._get_effective_target_angles()
             angles[joint_id - 1] = target_angle
-            self.current_angles[joint_id - 1] = target_angle
             speed_val = self.spin_speed.value() if hasattr(self, "spin_speed") else 25.0
             cmd = MoveJointsCommand(
                 joint_angles_deg=angles,
@@ -723,22 +850,71 @@ class ArmJogWidget(QWidget):
                 speed_deg_s=speed_val * 1.5,
                 quiet=True,
             )
-            self.gate.submit_command(self.arm_name, cmd)
+            if not self._submit_guarded_move(cmd, angles, is_live_drag=True):
+                idx = joint_id - 1
+                if self._last_accepted_drag_angle is not None:
+                    prev_angle = self._last_accepted_drag_angle
+                else:
+                    link = self.arm_links.get(self.arm_name)
+                    actual = list(getattr(link, "current_angles", self.current_angles))
+                    prev_angle = actual[idx]
+                self.current_angles[idx] = prev_angle
+                self.joint_sliders[idx].blockSignals(True)
+                self.joint_sliders[idx].setValue(int(round(prev_angle)))
+                self.joint_sliders[idx].blockSignals(False)
+                self.joint_val_labels[idx].setText(f"Cur: {prev_angle:.1f}°")
+                fk = self.kinematics.forward_kinematics(self.current_angles, frame="local")
+                self.lbl_x.setText(f"X: {fk.x:.1f} mm")
+                self.lbl_y.setText(f"Y: {fk.y:.1f} mm")
+                self.lbl_z.setText(f"Z: {fk.z:.1f} mm")
+                self.joint_angle_commanded.emit(self.arm_name, list(self.current_angles))
+                return
+            self.current_angles[joint_id - 1] = target_angle
+            self._last_accepted_drag_angle = target_angle
 
-    def _submit_guarded_move(self, cmd: MoveJointsCommand, target_angles: List[float]) -> bool:
-        """Check predictive collision/danger before submitting a move; show popup if needed."""
-        from app.core.gate import SafetyState
-
-        if self.gate.is_predictive_guard_enabled and getattr(self.gate, "_collision_predictor", None) is not None:
-            pred_state, pred_dist = self.gate._collision_predictor(self.arm_name, target_angles)
-            if pred_state == SafetyState.STOP:
+            if (
+                notice_dist is not None
+                and not self.gate.is_expert_suppress_warnings_enabled
+                and not self._collision_warned_for_drag
+            ):
+                self._collision_warned_for_drag = True
+                self._release_active_slider_drag()
                 QMessageBox.warning(
                     self,
                     "Collision Predicted",
-                    f"This movement will result in a collision (predicted air gap: {pred_dist:.1f} mm) and was blocked.",
+                    f"Slider limited at maximum boundary before collision "
+                    f"(predicted air gap past limit: {notice_dist:.1f} mm).",
                 )
-                return False
-            if pred_state == SafetyState.DANGER:
+
+    def _submit_guarded_move(
+        self,
+        cmd: MoveJointsCommand,
+        target_angles: List[float],
+        is_live_drag: bool = False,
+    ) -> bool:
+        """Check move viability via CommandGate first; respect granular Expert Mode capability flags."""
+        from app.core.gate import SafetyState
+
+        suppress_warn = self.gate.is_expert_suppress_warnings_enabled
+        skip_danger = self.gate.is_expert_skip_danger_confirm_enabled
+        viable, pred_state, pred_dist, reason = self.gate.check_move_viability(
+            self.arm_name, cmd, require_connected=False
+        )
+        if not viable:
+            if not suppress_warn and ("Predictive Guard" in reason or pred_state == SafetyState.STOP):
+                if not is_live_drag or not self._collision_warned_for_drag:
+                    if is_live_drag:
+                        self._collision_warned_for_drag = True
+                    self._release_active_slider_drag()
+                    title = "Collision Predicted" if pred_state == SafetyState.STOP else "Move Not Viable"
+                    QMessageBox.warning(self, title, reason)
+            else:
+                logger.warning(reason)
+            return False
+
+        if not skip_danger and self.gate.is_predictive_guard_enabled and pred_state == SafetyState.DANGER:
+            if not is_live_drag or not self._danger_confirmed_for_drag:
+                self._release_active_slider_drag()
                 reply = QMessageBox.question(
                     self,
                     "Danger Zone Warning",
@@ -749,6 +925,13 @@ class ArmJogWidget(QWidget):
                 )
                 if reply != QMessageBox.Yes:
                     return False
+                if is_live_drag:
+                    self._danger_confirmed_for_drag = True
+                    self._danger_popup_interrupted_drag = True
+        elif pred_state in (SafetyState.SAFE, SafetyState.CLOSE):
+            self._danger_confirmed_for_drag = False
+            self._collision_warned_for_drag = False
+            self._danger_popup_interrupted_drag = False
 
         accepted, reason = self.gate.submit_command(self.arm_name, cmd)
         if not accepted:
@@ -761,16 +944,24 @@ class ArmJogWidget(QWidget):
 
     def _on_slider_released(self, joint_id: int) -> None:
         """Triggered on slider release (Safe Mode): dispatches motion command."""
+        origin_angle = self._normal_drag_origin_angle
         self._active_dragging_joint = None
         self._pending_drag_joint = None
         self._pending_drag_val = None
+        self._danger_confirmed_for_drag = False
+        self._collision_warned_for_drag = False
+        self._danger_popup_interrupted_drag = False
+        self._pending_collision_notice_dist = None
+        self._last_accepted_drag_angle = None
+        self._normal_drag_origin_angle = None
+        self._drag_timer.stop()
 
-        if not hasattr(self, "combo_jog_mode") or self.combo_jog_mode.currentIndex() == 0:
+        if not self.gate.is_expert_live_drag_enabled:
             idx = joint_id - 1
             target_angle = float(self.joint_sliders[idx].value())
 
-            prev_angle = self.current_angles[idx]
-            angles = list(self.current_angles)
+            prev_angle = origin_angle if origin_angle is not None else self.current_angles[idx]
+            angles = self._get_effective_target_angles()
             angles[idx] = target_angle
 
             speed_val = self.spin_speed.value() if hasattr(self, "spin_speed") else 25.0
@@ -782,10 +973,15 @@ class ArmJogWidget(QWidget):
                 quiet=False,
             )
             if not self._submit_guarded_move(cmd, angles):
+                self.current_angles[idx] = prev_angle
                 self.joint_sliders[idx].blockSignals(True)
                 self.joint_sliders[idx].setValue(int(round(prev_angle)))
                 self.joint_sliders[idx].blockSignals(False)
                 self.joint_val_labels[idx].setText(f"Cur: {prev_angle:.1f}°")
+                fk = self.kinematics.forward_kinematics(self.current_angles, frame="local")
+                self.lbl_x.setText(f"X: {fk.x:.1f} mm")
+                self.lbl_y.setText(f"Y: {fk.y:.1f} mm")
+                self.lbl_z.setText(f"Z: {fk.z:.1f} mm")
                 return
 
             self.joint_val_labels[idx].setText(f"Cur: {target_angle:.1f}°")
@@ -840,7 +1036,6 @@ class ArmJogWidget(QWidget):
     def _on_symmetric_toggled(self, checked: bool) -> None:
         if checked:
             self.gate.enable_collaboration_mode(self.arm_name, "symmetric", self.other_arm)
-            self.btn_symmetric.setStyleSheet("background-color: #22543d; color: #68d391; font-weight: 700;")
             # Align follower arm to leader arm's current position at follower's jog speed
             parent_panel = self.parent()
             while parent_panel and not isinstance(parent_panel, JogPanel):
@@ -848,7 +1043,6 @@ class ArmJogWidget(QWidget):
             if parent_panel and isinstance(parent_panel, JogPanel):
                 leader_widget = parent_panel.arm_a_widget if self.other_arm == "arm_a" else parent_panel.arm_b_widget
                 leader_angles = leader_widget._get_current_angles()
-                self.sync_mirrored_angles(leader_angles)
                 speed_val = self.spin_speed.value() if hasattr(self, "spin_speed") else 25.0
                 cmd = MoveJointsCommand(
                     joint_angles_deg=leader_angles,
@@ -856,7 +1050,15 @@ class ArmJogWidget(QWidget):
                     speed_deg_s=speed_val * 1.5,
                     quiet=False,
                 )
-                self.gate.submit_command(self.arm_name, cmd)
+                if not self._submit_guarded_move(cmd, leader_angles):
+                    self.gate.disable_collaboration_mode(self.arm_name, "symmetric")
+                    self.btn_symmetric.blockSignals(True)
+                    self.btn_symmetric.setChecked(False)
+                    self.btn_symmetric.blockSignals(False)
+                    self.btn_symmetric.setStyleSheet("")
+                    return
+                self.sync_mirrored_angles(leader_angles)
+            self.btn_symmetric.setStyleSheet("background-color: #22543d; color: #68d391; font-weight: 700;")
         else:
             self.gate.disable_collaboration_mode(self.arm_name, "symmetric")
             self.btn_symmetric.setStyleSheet("")
@@ -939,16 +1141,20 @@ class JogPanel(QWidget):
         layout.setSpacing(8)
 
         from PySide6.QtWidgets import QScrollArea
+        from app.ui.theme import apply_dark_palette, configure_scroll_area
+
+        apply_dark_palette(self)
+        self.setAutoFillBackground(True)
 
         scroll_a = QScrollArea()
         scroll_a.setWidgetResizable(True)
-        scroll_a.setStyleSheet("QScrollArea { border: none; background: transparent; }")
+        configure_scroll_area(scroll_a)
         self.arm_a_widget = ArmJogWidget("arm_a", gate=gate, arm_links=arm_links, parent=self)
         scroll_a.setWidget(self.arm_a_widget)
 
         scroll_b = QScrollArea()
         scroll_b.setWidgetResizable(True)
-        scroll_b.setStyleSheet("QScrollArea { border: none; background: transparent; }")
+        configure_scroll_area(scroll_b)
         self.arm_b_widget = ArmJogWidget("arm_b", gate=gate, arm_links=arm_links, parent=self)
         scroll_b.setWidget(self.arm_b_widget)
 

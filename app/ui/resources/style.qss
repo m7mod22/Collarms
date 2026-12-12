@@ -66,6 +66,7 @@ QPushButton {
     padding: 6px 14px;
     font-weight: 600;
     min-height: 24px;
+    outline: none;
 }
 
 QPushButton:hover {
@@ -180,6 +181,12 @@ QPlainTextEdit#terminalView {
 }
 
 /* --- Sliders --- */
+QSlider {
+    background: transparent;
+    outline: none;
+    border: none;
+}
+
 QSlider::groove:horizontal {
     height: 8px;
     background: #2d3748;
@@ -207,6 +214,11 @@ QComboBox, QSpinBox, QDoubleSpinBox, QLineEdit {
     border: 1px solid #4a5568;
     border-radius: 6px;
     padding: 6px 10px;
+    outline: none;
+}
+
+QCheckBox, QRadioButton, QTabBar::tab {
+    outline: none;
 }
 
 QComboBox:focus, QLineEdit:focus {
@@ -339,7 +351,7 @@ QPushButton#homeButton::menu-indicator {
 /* --- Page Sliders & ScrollBars --- */
 QScrollArea {
     border: none;
-    background: transparent;
+    background-color: #1a1c23;
 }
 
 QScrollBar:vertical {

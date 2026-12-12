@@ -4,8 +4,8 @@
 > **For any AI assistant opening this project:** Read the **Priority Index** below first. Strictly follow `P1` rules, respect `P2` architecture/workflow/preferences/mistakes, and use `P3` for current state. Consult the **Turn-by-Turn Log** for full context. After every meaningful input or successful output, append the next Turn (summarize code by what it is meant to do and its architecture—never dump raw source code) and update the Priority Index.
 
 - **Project:** Collarms Project
-- **Last Updated:** 2026-12-10T07:29:38+02:00
-- **Total Turns:** 121
+- **Last Updated:** 2026-12-12T16:15:26+02:00
+- **Total Turns:** 133
 
 ---
 
@@ -40,6 +40,7 @@
 - `[Turn 115]` Always verify moved features end-to-end across all UI entry points (sliders, -/+ step buttons, Go-to inputs, and Cartesian jog), not just the widget wiring.
 - `[Turn 119]` packaging/setup_all.sh builds ros2_ws via rosdep + colcon build and installs all MoveIt2, OpenGL/VTK, Qt6, and Python dependencies (app/requirements.txt) for fresh Ubuntu clones.
 - `[Turn 121]` Project contains zero hardcoded /home/mahmod paths in source/packaging scripts and clones directly from https://github.com/m7mod22/Collarms.git.
+- `[Turn 124]` All 12 movement command paths pass through CommandGate.check_move_viability() before dispatching to hardware/simulator.
 
 ### Priority 2 — Architecture, Workflow, Preferences & Mistakes
 - `[Turn 1]` **Architecture:** Dual 6-DOF stepper-driven robotic arms on Ubuntu using proportional correction with deadband (not full PID) and AS5600 magnetic encoders.
@@ -90,6 +91,24 @@
 - `[Turn 115]` All ArmJogPanel motion paths (_on_slider_released, _step_joint, _goto_joint, _step_cartesian) now route through _submit_guarded_move().
 - `[Turn 119]` Fixed pytest teardown core dump and UI test hang via CommandGate.remove_listener, TelemetryManager.stop, MainWindow.closeEvent cleanup, and tests/conftest.py.
 - `[Turn 120]` packaging/setup_all.sh sanitizes VIRTUAL_ENV, CONDA_PREFIX, and PATH inside the ros2_ws colcon build subshell so builds succeed regardless of active Python environments.
+- `[Turn 122]` Knowledge graph generated at graphify-out/ (graph.json, GRAPH_REPORT.md, graph.html) with 1,869 nodes, 4,076 edges, and 137 communities; use graphify query for architecture questions.
+- `[Turn 123]` Documented rationale behind graphify findings: CommandGate central hub, listener-decoupled FakeArmLink callbacks, C++ MotionState to Python ArmState ASCII serial bridge, and StorageManager XDG centralization.
+- `[Turn 124]` check_move_viability checks E-Stop, STOP, finite [-180, 180] joint bounds, HomeCommand predictive clearance, and symmetric follower viability before moving the leader.
+- `[Turn 125]` Expert Mode lives in Options -> Safety Options (ShowHideMode.expert_mode_chk -> CommandGate.set_expert_mode), removed from ArmJogPanel combo_jog_mode; detailed permissions tooltip shown on hover.
+- `[Turn 126]` Expert Mode in Options -> Safety Options provides master toggle plus 3 individually toggleable indented capability checkboxes (live_drag, skip_danger_confirm, suppress_warnings) backed by CommandGate.
+- `[Turn 127]` Nested Expert Mode capability checkboxes in Options -> Safety Options stay enabled anytime and bidirectionally sync with the master Expert Mode checkbox.
+- `[Turn 128]` Live slider drag in ArmJogWidget._flush_expert_drag now routes through _submit_guarded_move(..., is_live_drag=True) with per-drag popup debouncing (_danger_confirmed_for_drag, _collision_warned_for_drag) and _last_accepted_drag_angle reversion + 3D preview resync.
+- `[Turn 128]` Checkbox 3 (Suppress Blocking Warning Popups) only suppresses modal warning dialogs; collision blocking (STOP) remains enforced by CommandGate whenever Predictive Guard is enabled.
+- `[Turn 129]` ArmJogWidget._release_active_slider_drag() releases QSlider mouse grab/pressedControl cleanly with signal-blocked MouseButtonRelease before modal QMessageBox popups, preventing post-popup slider motion without holding.
+- `[Turn 129]` ArmJogWidget._clamp_viable_joint_angle() clamps live slider drag synchronously in _on_slider_value_changed to the farthest non-STOP angle (max Danger Zone edge) when Predictive Guard is active, eliminating limit overshoot and revert jitter.
+- `[Turn 130]` app/ui/theme.py provides apply_dark_palette() and configure_scroll_area() so QApplication, MainWindow, and QScrollArea viewports never fall back to Qt default white/light QPalette (#ffffff/#efefef) during scrolling.
+- `[Turn 130]` style.qss and jog_panel.py now enforce outline: none on buttons/sliders/inputs and background: transparent on QSlider/card labels, while non-plot QScrollAreas trigger viewport.update() on scroll to prevent bit-blit framing artifacts.
+- `[Turn 131]` ArmKinematics.inverse_kinematics solves all candidate seeds in parallel via _IK_EXECUTOR with cached static link matrices and single-pass _fk_ee_and_jacobian, choosing the closest converged joint branch to seed_joints.
+- `[Turn 131]` FakeArmLink executes MoveJointsCommand and HomeCommand via time-synchronized S-curve MoveJ interpolation across all 6 joints so every axis moves proportionally in parallel and reaches target simultaneously.
+- `[Turn 131]` CommandGate.submit_command preserves MoveJointsCommand metadata (speed_pct, targets_dict, seq, quiet) during CLOSE/DANGER/SLOW speed scaling using dataclasses.replace.
+- `[Turn 132]` CommandGate.check_move_viability resolves targets_dict against active in-flight joint targets, sweeps adaptive intermediate trajectory steps (~10 deg), and checks against the other arm active target via predict_pair_safety_state.
+- `[Turn 132]` CommandGate.set_collision_predictor clears _pair_collision_predictor when overridden so mock/custom predictors always take precedence.
+- `[Turn 132]` ArmJogWidget._on_slider_released saves pre-drag _normal_drag_origin_angle, merges active targets via _get_effective_target_angles(), and restores current_angles/slider/XYZ on gate rejection.
 
 ### Priority 3 — Verified Outcomes & Current State
 - `[Turn 2]` **Completed:** Created empty repository directory tree (`app/`, `ros2_ws/`, `arduino_firmware/`, `tests/`, `packaging/`) and initialized git.
@@ -138,6 +157,17 @@
 - `[Turn 119]` Verified full test suite passes cleanly: 102 passed, 0 failed, exit code 0.
 - `[Turn 120]` Verified clean colcon build of all 5 ros2_ws packages (6.30s) and syntax check of packaging/setup_all.sh.
 - `[Turn 121]` Verified 102 passed tests and pushed full updates to origin/main.
+- `[Turn 122]` Verified graph health diagnostics and HTML export; 110.3x token reduction benchmark.
+- `[Turn 124]` Added test_command_gate_viability_checks and verified all 103 tests pass cleanly (exit code 0).
+- `[Turn 125]` Verified test_options_safety_expert_mode and full 104-test suite passing cleanly (exit code 0).
+- `[Turn 126]` Verified test_options_safety_expert_mode and full 104-test suite passing cleanly (exit code 0).
+- `[Turn 127]` Verified direct toggling of nested Expert Mode checkboxes and full 104-test suite passing cleanly (exit code 0).
+- `[Turn 128]` Verified live slider drag Danger confirmation, Collision Predicted warning, suppression, and slider reversion tests via QT_QPA_PLATFORM=offscreen bash run_tests.sh -q (104 passed).
+- `[Turn 129]` Verified clamping at max Danger Zone edge and popup slider-grab release (Yes and No paths) via QT_QPA_PLATFORM=offscreen bash run_tests.sh -q (104 passed).
+- `[Turn 130]` Verified dark palette and scroll repainting with test_scroll_areas_dark_palette_no_white_framing via QT_QPA_PLATFORM=offscreen bash run_tests.sh -q (105 passed).
+- `[Turn 131]` Verified parallel IK multi-seed solving, coordinated 6-axis parallel motion ratios, and speed-scaling metadata preservation via QT_QPA_PLATFORM=offscreen bash run_tests.sh -q (107 passed).
+- `[Turn 132]` Verified mid-flight bypass prevention and Normal Mode slider rollback via QT_QPA_PLATFORM=offscreen bash run_tests.sh -q (109 passed).
+- `[Turn 133]` Updated README.md and .gitignore and verified all 109 tests pass via QT_QPA_PLATFORM=offscreen bash run_tests.sh -q before committing and pushing main to GitHub.
 
 ---
 
@@ -2537,3 +2567,141 @@ Removed the remaining hardcoded /home/mahmod fallback path in TwinViewWidget._st
 **Priority Points:**
 - `[P1]` Project contains zero hardcoded /home/mahmod paths in source/packaging scripts and clones directly from https://github.com/m7mod22/Collarms.git.
 - `[P3]` Verified 102 passed tests and pushed full updates to origin/main.
+
+### Turn 122 — 2026-12-12 13:42
+**User Input:**
+/graphify
+
+**AI Output:**
+Built the full Collarms knowledge graph in graphify-out/ using AST extraction (105 code files) and parallel semantic extraction (16 docs + 2 images), producing graphify-out/graph.json, graphify-out/GRAPH_REPORT.md, and interactive graphify-out/graph.html (1,869 nodes, 4,076 edges, 137 communities, 110.3x benchmark token reduction).
+
+**Priority Points:**
+- `[P2]` Knowledge graph generated at graphify-out/ (graph.json, GRAPH_REPORT.md, graph.html) with 1,869 nodes, 4,076 edges, and 137 communities; use graphify query for architecture questions.
+- `[P3]` Verified graph health diagnostics and HTML export; 110.3x token reduction benchmark.
+
+### Turn 123 — 2026-12-12 13:45
+**User Input:**
+Answer the graphify suggested architectural questions using the conversation history.
+
+**AI Output:**
+Queried graphify-out/graph.json and Collarms_conversation_history.md to explain why CommandGate bridges 28 communities (single command chokepoint enforcing safety/E-stop/speed scaling/predictive guard), why FakeArmLink and CommandGate carry INFERRED edges (callback listener & Qt signal decoupling across Brain/Muscle layers), how firmware C++ MotionState enums (STATE_IDLE..STATE_FAULT) connect across the ASCII serial boundary to Python ArmState, and why StorageManager centralizes XDG paths across modes.
+
+**Priority Points:**
+- `[P2]` Documented rationale behind graphify findings: CommandGate central hub, listener-decoupled FakeArmLink callbacks, C++ MotionState to Python ArmState ASCII serial bridge, and StorageManager XDG centralization.
+
+### Turn 124 — 2026-12-12 13:50
+**User Input:**
+Ensure all 12 movement command sources go through CommandGate first and verify whether each move is viable before executing.
+
+**AI Output:**
+Implemented CommandGate.check_move_viability() in app/core/gate.py as the single pre-motion viability checker invoked inside submit_command(), validating connection, E-Stop, active STOP, joint numeric/[-180, 180] bounds, Predictive Guard clearances (including MoveJointsCommand, HomeCommand, and JogCommand lookahead), and symmetric follower move viability. Updated jog_panel.py (_submit_guarded_move, _flush_expert_drag, _on_symmetric_toggled), terminal_panel.py, and main_window.py (_submit_ui_move for _on_jog_clicked and _on_move_zero) so every interactive and automated source checks viability first and reverts/blocks non-viable moves cleanly. Added test_command_gate_viability_checks and verified all 103 tests pass.
+
+**Priority Points:**
+- `[P1]` All 12 movement command paths pass through CommandGate.check_move_viability() before dispatching to hardware/simulator.
+- `[P2]` check_move_viability checks E-Stop, STOP, finite [-180, 180] joint bounds, HomeCommand predictive clearance, and symmetric follower viability before moving the leader.
+- `[P3]` Added test_command_gate_viability_checks and verified all 103 tests pass cleanly (exit code 0).
+
+### Turn 125 — 2026-12-12 14:03
+**User Input:**
+Move Expert Mode from Manual Jog into the Options -> Safety Options tab so it enables unprompted direct control without warnings, and add a hover tooltip listing all permissions it grants.
+
+**AI Output:**
+Moved Expert Mode out of ArmJogPanel (removed combo_jog_mode dropdown) into CommandGate (is_expert_mode_enabled / set_expert_mode) and Options -> Safety Options (ShowHideMode.expert_mode_chk with a detailed multi-line hover tooltip listing every permission). Updated ArmJogPanel and MainWindow._submit_ui_move so enabling Expert Mode streams 25 Hz live slider drags and skips Danger Zone confirmation popups and modal warning dialogs while logging gate events silently. Added test_options_safety_expert_mode and verified all 104 tests pass.
+
+**Priority Points:**
+- `[P2]` Expert Mode lives in Options -> Safety Options (ShowHideMode.expert_mode_chk -> CommandGate.set_expert_mode), removed from ArmJogPanel combo_jog_mode; detailed permissions tooltip shown on hover.
+- `[P3]` Verified test_options_safety_expert_mode and full 104-test suite passing cleanly (exit code 0).
+
+### Turn 126 — 2026-12-12 14:16
+**User Input:**
+Put each Expert Mode ability as an individual toggleable capability under Expert Mode in Safety Options.
+
+**AI Output:**
+Added granular Expert Mode capability flags (is_expert_live_drag_enabled, is_expert_skip_danger_confirm_enabled, is_expert_suppress_warnings_enabled) and set_expert_capability() to CommandGate. Added indented capability checkboxes under Expert Mode in Options -> Safety Options (Live Slider Drag 25 Hz, Skip Danger Zone Confirmation Popups, Suppress Blocking Warning Popups), each with a descriptive tooltip and automatic master-checkbox sync. Updated ArmJogPanel and MainWindow._submit_ui_move to honor each capability independently. Expanded test_options_safety_expert_mode and verified all 104 tests pass.
+
+**Priority Points:**
+- `[P2]` Expert Mode in Options -> Safety Options provides master toggle plus 3 individually toggleable indented capability checkboxes (live_drag, skip_danger_confirm, suppress_warnings) backed by CommandGate.
+- `[P3]` Verified test_options_safety_expert_mode and full 104-test suite passing cleanly (exit code 0).
+
+### Turn 127 — 2026-12-12 14:19
+**User Input:**
+Fix nested Expert Mode capability checkboxes being disabled/unclickable.
+
+**AI Output:**
+Removed setEnabled(is_expert_on) restrictions from expert_live_drag_chk, expert_skip_danger_chk, and expert_suppress_warn_chk in ShowHideMode so all 3 nested capability checkboxes stay clickable anytime. Checking any capability automatically checks master Expert Mode ON, and unchecking all 3 automatically unchecks master Expert Mode OFF. Updated test_options_safety_expert_mode and verified all 104 tests pass.
+
+**Priority Points:**
+- `[P2]` Nested Expert Mode capability checkboxes in Options -> Safety Options stay enabled anytime and bidirectionally sync with the master Expert Mode checkbox.
+- `[P3]` Verified direct toggling of nested Expert Mode checkboxes and full 104-test suite passing cleanly (exit code 0).
+
+### Turn 128 — 2026-12-12 14:31
+**User Input:**
+User reported that when Live Slider Drag is enabled, dragging into the Danger zone or toward a collision did not show Danger confirmation popups or Collision warning popups, and noticed checkbox 3 seemed to allow colliding while checkbox 2 appeared inactive with live drag.
+
+**AI Output:**
+Updated ArmJogWidget in app/ui/widgets/jog_panel.py so _flush_expert_drag routes throttled 25 Hz live slider commands through _submit_guarded_move(cmd, angles, is_live_drag=True) instead of calling gate.submit_command directly. Added per-drag debounce flags (_danger_confirmed_for_drag, _collision_warned_for_drag) and _last_accepted_drag_angle tracking so Danger Zone Confirmation and Collision Predicted popups fire cleanly at most once per drag interaction (stopping _drag_timer before opening modal dialogs), revert the slider and 3D preview to the last approved angle when blocked or declined, and respect checkboxes 2 (Skip Danger Zone Confirmation Popups) and 3 (Suppress Blocking Warning Popups) while Predictive Guard continues blocking STOP moves regardless of popup suppression. Added live slider drag popup and suppression tests in tests/test_ui_show_hide.py and verified all 104 tests pass with QT_QPA_PLATFORM=offscreen bash run_tests.sh -q.
+
+**Priority Points:**
+- `[P2]` Live slider drag in ArmJogWidget._flush_expert_drag now routes through _submit_guarded_move(..., is_live_drag=True) with per-drag popup debouncing (_danger_confirmed_for_drag, _collision_warned_for_drag) and _last_accepted_drag_angle reversion + 3D preview resync.
+- `[P2]` Checkbox 3 (Suppress Blocking Warning Popups) only suppresses modal warning dialogs; collision blocking (STOP) remains enforced by CommandGate whenever Predictive Guard is enabled.
+- `[P3]` Verified live slider drag Danger confirmation, Collision Predicted warning, suppression, and slider reversion tests via QT_QPA_PLATFORM=offscreen bash run_tests.sh -q (104 passed).
+
+### Turn 129 — 2026-12-12 14:43
+**User Input:**
+User reported two live-slider glitches: (1) after a Danger Zone popup appears while holding the slider, the slider jitters and keeps moving without holding the mouse, and (2) the slider appears able to slide all the way to the joint limit instead of stopping at the maximum Danger Zone edge angle.
+
+**AI Output:**
+Fixed both glitches in ArmJogWidget (app/ui/widgets/jog_panel.py). Added _release_active_slider_drag() to stop _drag_timer, clear active drag flags, and send a signal-blocked synthetic MouseButtonRelease + setSliderDown(False) + releaseMouse() to any pressed slider before opening modal QMessageBox dialogs, preventing stuck mouse-grab tracking while preserving _last_accepted_drag_angle for cancellation reverts and _danger_popup_interrupted_drag for seamless continuation. Added _clamp_viable_joint_angle() using fast binary search against CommandGate.check_move_viability right inside _on_slider_value_changed when Live Slider Drag and Predictive Guard are active, immediately clamping the slider and 3D preview to the farthest non-STOP angle (maximum Danger Zone edge) instead of letting it overshoot to +/-180 deg and snap back. Added boundary clamping and mouse-release popup tests in tests/test_ui_show_hide.py and verified all 104 tests pass with QT_QPA_PLATFORM=offscreen bash run_tests.sh -q.
+
+**Priority Points:**
+- `[P2]` ArmJogWidget._release_active_slider_drag() releases QSlider mouse grab/pressedControl cleanly with signal-blocked MouseButtonRelease before modal QMessageBox popups, preventing post-popup slider motion without holding.
+- `[P2]` ArmJogWidget._clamp_viable_joint_angle() clamps live slider drag synchronously in _on_slider_value_changed to the farthest non-STOP angle (max Danger Zone edge) when Predictive Guard is active, eliminating limit overshoot and revert jitter.
+- `[P3]` Verified clamping at max Danger Zone edge and popup slider-grab release (Yes and No paths) via QT_QPA_PLATFORM=offscreen bash run_tests.sh -q (104 passed).
+
+### Turn 130 — 2026-12-12 15:04
+**User Input:**
+User reported white framing appearing around buttons and sliders when scrolling a tab scrollbar up and down.
+
+**AI Output:**
+Diagnosed default light QPalette (#ffffff/#efefef) fallback combined with transparent QScrollArea backgrounds, bit-blit scrolling artifacts alongside the VTK OpenGL viewport, and missing outline: none / transparent QSlider rules. Created app/ui/theme.py with build_dark_palette(), apply_dark_palette(), and configure_scroll_area() (opaque #1a1c23 scroll area and viewport plus clean viewport.update() on scrollbar valueChanged for non-plot tabs). Applied the dark QPalette in app/main.py and MainWindow.__init__, updated app/ui/resources/style.qss (transparent QSlider background, outline: none on buttons/sliders/inputs/tabs, opaque #1a1c23 QScrollArea), updated inline stylesheets in app/ui/widgets/jog_panel.py, and converted QScrollArea setup across manual_mode.py, show_hide_mode.py, teach_mode.py, run_mode.py, analytics_mode.py, and monitor_mode.py (keeping repaint_on_scroll=False and WA_OpaquePaintEvent on Graphs tab). Added test_scroll_areas_dark_palette_no_white_framing in tests/test_ui_show_hide.py and verified all 105 tests pass via QT_QPA_PLATFORM=offscreen bash run_tests.sh -q.
+
+**Priority Points:**
+- `[P2]` app/ui/theme.py provides apply_dark_palette() and configure_scroll_area() so QApplication, MainWindow, and QScrollArea viewports never fall back to Qt default white/light QPalette (#ffffff/#efefef) during scrolling.
+- `[P2]` style.qss and jog_panel.py now enforce outline: none on buttons/sliders/inputs and background: transparent on QSlider/card labels, while non-plot QScrollAreas trigger viewport.update() on scroll to prevent bit-blit framing artifacts.
+- `[P3]` Verified dark palette and scroll repainting with test_scroll_areas_dark_palette_no_white_framing via QT_QPA_PLATFORM=offscreen bash run_tests.sh -q (105 passed).
+
+### Turn 131 — 2026-12-12 15:16
+**User Input:**
+User reported that in the Cartesian X/Y/Z jog panel with IK, joint angles moved one after another instead of simultaneously, and requested parallel IK compilation and parallel movement execution.
+
+**AI Output:**
+Upgraded both IK compilation and joint motion execution to be parallel. In app/core/kinematics.py, cached static link-origin and tool-flange matrices once in ArmKinematics.__init__, added a single-pass _fk_ee_and_jacobian() helper with direct SO(3) rotation error (eliminating repeated SciPy Euler conversions), and parallelized multi-seed DLS inverse kinematics across a reusable ThreadPoolExecutor (_IK_EXECUTOR), selecting the converged solution closest in joint space to seed_joints for smooth local Cartesian jogs. In app/core/arm_link.py, replaced independent fixed-step joint stepping in FakeArmLink with coordinated time-synchronized S-curve MoveJ interpolation (_move_start_angles, _move_max_delta, _move_progress) so all 6 joints start, scale proportionally, and arrive simultaneously. In app/core/gate.py, updated CommandGate.submit_command speed scaling to preserve MoveJointsCommand metadata (targets_dict, seq, quiet, scaled speed_pct) via dataclasses.replace. Added regression tests in tests/test_kinematics.py and tests/test_gate_and_link.py and verified all 107 tests pass via QT_QPA_PLATFORM=offscreen bash run_tests.sh -q.
+
+**Priority Points:**
+- `[P2]` ArmKinematics.inverse_kinematics solves all candidate seeds in parallel via _IK_EXECUTOR with cached static link matrices and single-pass _fk_ee_and_jacobian, choosing the closest converged joint branch to seed_joints.
+- `[P2]` FakeArmLink executes MoveJointsCommand and HomeCommand via time-synchronized S-curve MoveJ interpolation across all 6 joints so every axis moves proportionally in parallel and reaches target simultaneously.
+- `[P2]` CommandGate.submit_command preserves MoveJointsCommand metadata (speed_pct, targets_dict, seq, quiet) during CLOSE/DANGER/SLOW speed scaling using dataclasses.replace.
+- `[P3]` Verified parallel IK multi-seed solving, coordinated 6-axis parallel motion ratios, and speed-scaling metadata preservation via QT_QPA_PLATFORM=offscreen bash run_tests.sh -q (107 passed).
+
+### Turn 132 — 2026-12-12 16:10
+**User Input:**
+User reported a glitch where moving a slider in Normal Mode and commanding a second move before the first move reached its intended target bypassed CommandGate and could collide.
+
+**AI Output:**
+Fixed three mid-flight gate-bypass and rollback bugs across CommandGate, RosClientBridge, and ArmJogWidget. In app/core/gate.py and app/core/ros_client.py, CommandGate now tracks active _commanded_targets and _arm_moving flags, merges partial targets_dict moves onto active in-flight targets (never stale mid-flight telemetry), uses RosClientBridge.predict_pair_safety_state to evaluate against both the other arm's current pose and its in-flight target pose, and performs adaptive swept trajectory checks (~10 deg step density) along the path so moves cannot bypass intermediate collisions or collide with another joint/arm en route. In app/ui/widgets/jog_panel.py, ArmJogWidget now preserves _normal_drag_origin_angle across Normal Mode drags, merges active targets via _get_effective_target_angles(), and restores current_angles, slider value, Cur label, and XYZ readout on gate rejection. Added regression tests in tests/test_gate_and_link.py and tests/test_ui_show_hide.py and verified all 109 tests pass via QT_QPA_PLATFORM=offscreen bash run_tests.sh -q.
+
+**Priority Points:**
+- `[P2]` CommandGate.check_move_viability resolves targets_dict against active in-flight joint targets, sweeps adaptive intermediate trajectory steps (~10 deg), and checks against the other arm active target via predict_pair_safety_state.
+- `[P2]` CommandGate.set_collision_predictor clears _pair_collision_predictor when overridden so mock/custom predictors always take precedence.
+- `[P2]` ArmJogWidget._on_slider_released saves pre-drag _normal_drag_origin_angle, merges active targets via _get_effective_target_angles(), and restores current_angles/slider/XYZ on gate rejection.
+- `[P3]` Verified mid-flight bypass prevention and Normal Mode slider rollback via QT_QPA_PLATFORM=offscreen bash run_tests.sh -q (109 passed).
+
+### Turn 133 — 2026-12-12 16:15
+**User Input:**
+User requested updating the repository with information about the project so far and pushing all changes to GitHub.
+
+**AI Output:**
+Updated README.md with complete documentation of the Collarms Dual Robotic Arm Control System so far (CommandGate universal chokepoint and air-gap collision tiers, swept/in-flight target validation, granular Expert Mode in Options -> Safety Options, parallel multi-seed DLS IK and coordinated MoveJ execution, 60 FPS PyVista/VTK 3D twin and ROS 2/RViz2 workflow, YAML-configured SQLite telemetry history, XDG paths, and full repository tree), added graphify-out/ to .gitignore, verified all 109 automated tests via QT_QPA_PLATFORM=offscreen bash run_tests.sh -q, and committed and pushed main to origin (https://github.com/m7mod22/Collarms.git).
+
+**Priority Points:**
+- `[P3]` Updated README.md and .gitignore and verified all 109 tests pass via QT_QPA_PLATFORM=offscreen bash run_tests.sh -q before committing and pushing main to GitHub.

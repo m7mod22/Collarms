@@ -205,3 +205,24 @@ class TestTrajectoryInterpolation:
         assert pytest.approx(via.z, abs=1e-2) == 200.0
         assert pytest.approx(abs(via.y), abs=1e-2) == 25.0
 
+    def test_parallel_ik_multi_seed_and_local_continuity(self, arm_a_kinematics):
+        # 1. Pose reachable via parallel seed search
+        target_q = [35.0, -25.0, 50.0, 10.0, -20.0, 5.0]
+        target_pose = arm_a_kinematics.forward_kinematics(target_q, frame="local")
+        ok, sol, err = arm_a_kinematics.inverse_kinematics(target_pose, seed_joints=[0.0] * 6, frame="local")
+        assert ok is True
+        assert err < 0.5
+
+        # 2. Local jog keeps joint configuration close to current joints (no branch flip)
+        ok_jog, jog_q, jog_err = cartesian_jog(
+            arm_a_kinematics,
+            current_joints=target_q,
+            axis="+X",
+            step_size_mm=10.0,
+            frame="local",
+        )
+        assert ok_jog is True
+        assert jog_err < 0.5
+        max_joint_jump = max(abs(a - b) for a, b in zip(jog_q, target_q))
+        assert max_joint_jump < 20.0
+
