@@ -4,8 +4,8 @@
 > **For any AI assistant opening this project:** Read the **Priority Index** below first. Strictly follow `P1` rules, respect `P2` architecture/workflow/preferences/mistakes, and use `P3` for current state. Consult the **Turn-by-Turn Log** for full context. After every meaningful input or successful output, append the next Turn (summarize code by what it is meant to do and its architecture—never dump raw source code) and update the Priority Index.
 
 - **Project:** Collarms Project
-- **Last Updated:** 2026-12-12T16:15:26+02:00
-- **Total Turns:** 133
+- **Last Updated:** 2026-12-16T01:09:29+02:00
+- **Total Turns:** 145
 
 ---
 
@@ -41,6 +41,7 @@
 - `[Turn 119]` packaging/setup_all.sh builds ros2_ws via rosdep + colcon build and installs all MoveIt2, OpenGL/VTK, Qt6, and Python dependencies (app/requirements.txt) for fresh Ubuntu clones.
 - `[Turn 121]` Project contains zero hardcoded /home/mahmod paths in source/packaging scripts and clones directly from https://github.com/m7mod22/Collarms.git.
 - `[Turn 124]` All 12 movement command paths pass through CommandGate.check_move_viability() before dispatching to hardware/simulator.
+- `[Turn 138]` Delta Teleop UI must never actuate joint/gripper motion or manual origin resets from GUI buttons; only Start/End Operation, Arm Speed Response, Gripper Close Target %, and Enable Teleop are configured in the UI while teleop motion, gripper open/close, and active re-zeroing come strictly from the physical Delta controllers.
 
 ### Priority 2 — Architecture, Workflow, Preferences & Mistakes
 - `[Turn 1]` **Architecture:** Dual 6-DOF stepper-driven robotic arms on Ubuntu using proportional correction with deadband (not full PID) and AS5600 magnetic encoders.
@@ -109,6 +110,19 @@
 - `[Turn 132]` CommandGate.check_move_viability resolves targets_dict against active in-flight joint targets, sweeps adaptive intermediate trajectory steps (~10 deg), and checks against the other arm active target via predict_pair_safety_state.
 - `[Turn 132]` CommandGate.set_collision_predictor clears _pair_collision_predictor when overridden so mock/custom predictors always take precedence.
 - `[Turn 132]` ArmJogWidget._on_slider_released saves pre-drag _normal_drag_origin_angle, merges active targets via _get_effective_target_angles(), and restores current_angles/slider/XYZ on gate rejection.
+- `[Turn 135]` Dual Delta-Pen mapping uses Direct J5=Pitch and J6=Roll with 4-DOF J1-J4 Damped Least Squares position IK to prevent orientation singularities and branch flips.
+- `[Turn 135]` Each Delta controller (5 resistive encoders, 1 linear scale potentiometer, 3 pen buttons) wires directly into its own arm Arduino Mega (A6-A11 freed because 6 motor current sensors now connect via STM32 UART, leaving only A0-A5 thermistors on Mega analog pins).
+- `[Turn 135]` Pen button semantics: Clutch is hold-to-pause with bump-free re-anchoring on release; Gripper toggles between 100% open and UI Close Target %; UI Start/End Operation and either pen Start/End button control one shared Operation Session and shared duration timer with per-arm enable toggles.
+- `[Turn 136]` DualDeltaTeleopController uses a kinematic braking-bounded velocity/acceleration limiter (v_brake = sqrt(2 * 0.85 * a_lim * |err|)) and restricts the 35-deg IK jump guard to solved joints J1-J4 so direct J5/J6 wrist encoder commands settle without overshoot.
+- `[Turn 136]` Arduino Mega pins A6-A11 are freed from onboard analog current sensing (#define ENABLE_ONBOARD_ANALOG_CURRENT 0 because current sensors connect via STM32 UART) and assigned to the 3 Delta encoders, Pitch, Roll, and Scale Pot, with buttons on digital pins 46-48 (INPUT_PULLUP, active LOW).
+- `[Turn 137]` Delta Teleop speed slider controls the robot arm stepper velocity and acceleration limits (Arm Speed Response), never Delta motors since the Delta controller is passive with no motors.
+- `[Turn 138]` Holding the physical pen Clutch button pauses motion and actively re-anchors pen/arm origin poses continuously until released.
+- `[Turn 140]` Keep MonitorMode live Monitoring graphs and its background TelemetryManager SQLite writer completely untouched for stability; place historical Start/End timestamp replay inside Analytics and diagnosis as a separate Historical Graphs sub-tab sharing the single TelemetryManager instance.
+- `[Turn 140]` Historical Graphs uses Start Date/Time, End Date/Time, Window scale (1 min/10 min/1 hr/1 day/Full Range), Info Type, Replay Speed, scrub slider, and animated Start/Pause buttons sweeping across the selected range with zero SQLite queries during animation frames.
+- `[Turn 141]` HistoricalGraphsPanel queries the entire [Start - Window, End] range in a single SQLite pass per arm and animates replay frames purely by slicing in-memory NumPy arrays, ensuring zero SQLite queries or UI stutter during playback and zero interference with MonitorMode.
+- `[Turn 143]` HistoricalGraphsPanel uses gap-aware TelemetryManager.query_arm_points() with bucket_s >= 1.0 s and sliding high-res chunk caching plus +-1 boundary slicing so 1-min and 10-min windows render smooth, edge-to-edge waveforms with zero artificial 0.0 spikes.
+- `[Turn 144]` **Architecture:** HistoricalGraphsPanel integrates with persisted TeleopOperationRecord entries via load_teleop_operations() (injectable operations_loader) and auto-refreshes in showEvent plus manual refresh button; selecting an operation sets Start/End bounds, switches Window to Full Range with cursor at ended_at, and resets to Custom Range on manual date edits.
+- `[Turn 144]` **Layout Constraint Preserved:** Used QComboBox.AdjustToMinimumContentsLengthWithIcon and a dedicated compact control row + wrapped lbl_op_info so long operation timestamps never widen the left mode-tabs area.
 
 ### Priority 3 — Verified Outcomes & Current State
 - `[Turn 2]` **Completed:** Created empty repository directory tree (`app/`, `ros2_ws/`, `arduino_firmware/`, `tests/`, `packaging/`) and initialized git.
@@ -168,6 +182,27 @@
 - `[Turn 131]` Verified parallel IK multi-seed solving, coordinated 6-axis parallel motion ratios, and speed-scaling metadata preservation via QT_QPA_PLATFORM=offscreen bash run_tests.sh -q (107 passed).
 - `[Turn 132]` Verified mid-flight bypass prevention and Normal Mode slider rollback via QT_QPA_PLATFORM=offscreen bash run_tests.sh -q (109 passed).
 - `[Turn 133]` Updated README.md and .gitignore and verified all 109 tests pass via QT_QPA_PLATFORM=offscreen bash run_tests.sh -q before committing and pushing main to GitHub.
+- `[Turn 134]` Rebuilt knowledge graph in graphify-out/ (graph.json, graph.html, GRAPH_REPORT.md) with 1,937 nodes, 4,280 edges, and 143 labeled communities covering all updated safety, IK, UI, and firmware modules.
+- `[Turn 135]` Implementation plan artifact delta_teleop_plan.md created and awaiting user approval; physical hardware testing deferred until controllers are assembled, while offline mocked-CTRL pytest tests are planned.
+- `[Turn 136]` Replaced Two-arm mimic manual jog with Delta Teleop tab in ManualJogMode, added teleop defaults to arms.yaml.template & storage.py, and wired CTRL packet dispatch in MainWindow._on_telemetry_received.
+- `[Turn 136]` Verified offline suite via QT_QPA_PLATFORM=offscreen bash run_tests.sh -q: 120 passed, 0 failed; Arduino firmware C++ files were verified by inspection only (no arduino-cli or avr-g++ compiler installed in this environment), and physical hardware testing remains deferred until assembly.
+- `[Turn 137]` Added bidirectional numeric deg/s speed readout/input (speed_deg_spin, 6.0-60.0 deg/s) beside the percentage spinbox/slider in DeltaTeleopPanel and renamed Set Home buttons to Sync Rest Origin for clarity.
+- `[Turn 137]` Verified with QT_QPA_PLATFORM=offscreen ./.venv/bin/python -m pytest tests/test_ui_delta_teleop.py tests/test_ui_jog.py tests/test_teleop.py -v (10 passed).
+- `[Turn 138]` Verified across the full repository test suite via QT_QPA_PLATFORM=offscreen bash run_tests.sh -q: 120 passed, 0 failed.
+- `[Turn 139]` Completed Delta-Pen teleoperation sessions (ended via UI or physical pen Start/End button) persist to ~/.local/share/robotarm/teleop_operations.json with operation number, date, start/end timestamps, and duration.
+- `[Turn 139]` DeltaTeleopPanel displays a collapsible Operation History drawer at the bottom showing live total operation count, cumulative duration, newest-first operation rows, and a Clear History control.
+- `[Turn 139]` Verified with QT_QPA_PLATFORM=offscreen bash run_tests.sh -q: 121 passed, 0 failed.
+- `[Turn 140]` Created implementation plan artifact historical_graphs_replay_plan.md and awaiting user approval before modifying code.
+- `[Turn 141]` MainWindow top toolbar now displays a live 1 Hz system date/time clock (lbl_live_clock) and shares monitor_mode.manager with analytics_mode.
+- `[Turn 141]` AnalyticsMode now contains two sub-tabs: Health & Diagnosis (existing health matrix and event log) and Historical Graphs (past-timestamp replay).
+- `[Turn 141]` Verified with QT_QPA_PLATFORM=offscreen bash run_tests.sh -q: 124 passed, 0 failed.
+- `[Turn 142]` HistoricalGraphsPanel controls now use compact stacked rows (minimum width 462 px), restoring MainWindow.mode_tabs minimum width to 683 px with a regression check in tests/test_ui_shell.py.
+- `[Turn 142]` Verified across the full repository test suite via QT_QPA_PLATFORM=offscreen bash run_tests.sh -q: 124 passed, 0 failed.
+- `[Turn 143]` Removed UI lag in HistoricalGraphsPanel via lazy showEvent load, cached axis/label updates, 4 Hz replay timer, and disabling redundant PyQtGraph peak downsampling on already-binned <=450-point chunks.
+- `[Turn 143]` Verified with QT_QPA_PLATFORM=offscreen bash run_tests.sh -q: 125 passed, 0 failed (and verified smooth 60-point 1-min curve on live ~/.local/share/robotarm/monitoring/history.db).
+- `[Turn 144]` **Completed & Verified:** Operation-number selection and timestamp replay implemented in HistoricalGraphsPanel and tested in test_historical_graphs_select_operation_number; targeted analytics/teleop/shell tests passed (11 passed) and full run_tests.sh passed (126 passed, 2 pre-existing warnings).
+- `[Turn 145]` **Committed Locally on main (Awaiting Push):** Created commits f36330d (Delta-Pen teleop + firmware + operation history), e3166f9 (Historical Graphs replay + gap-aware queries + operation jump + live clock), and 4f8a675 (conversation history sync) after verifying 126 passed in run_tests.sh.
+- `[Turn 145]` **Blocked on GitHub Push:** git push origin main failed with authentication error (Invalid username or token / gh auth status shows HTTP 401: Bad credentials for m7mod22 in keyring, and SSH Permission denied (publickey)). User needs to run gh auth login -h github.com and git push origin main.
 
 ---
 
@@ -2705,3 +2740,146 @@ Updated README.md with complete documentation of the Collarms Dual Robotic Arm C
 
 **Priority Points:**
 - `[P3]` Updated README.md and .gitignore and verified all 109 tests pass via QT_QPA_PLATFORM=offscreen bash run_tests.sh -q before committing and pushing main to GitHub.
+
+### Turn 134 — 2026-12-12 18:01
+**User Input:**
+/graphify
+
+**AI Output:**
+Built an updated full-repository knowledge graph in graphify-out/ across 124 detected files (106 code files, 16 docs, 2 images; ~104,649 words) combining AST structural extraction (1,758 nodes, 4,358 edges) and 5 parallel semantic extraction chunks (113 nodes, 137 edges, 10 hyperedges, 100% file line coverage). Clustered into 143 labeled communities, generated interactive graphify-out/graph.html, graphify-out/graph.json, and graphify-out/GRAPH_REPORT.md (1,937 nodes, 4,280 edges, 0 import cycles, 85% EXTRACTED / 15% INFERRED), and surfaced corpus classification warnings (31 unclassified files such as .STL meshes) and graph health diagnostics.
+
+**Priority Points:**
+- `[P3]` Rebuilt knowledge graph in graphify-out/ (graph.json, graph.html, GRAPH_REPORT.md) with 1,937 nodes, 4,280 edges, and 143 labeled communities covering all updated safety, IK, UI, and firmware modules.
+
+### Turn 135 — 2026-12-12 23:36
+**User Input:**
+Design and plan dual Delta-Pen teleoperation controller tab (replacing Two-arm mimic manual jog) with Delta XYZ -> Arm XYZ, Roll -> J6, Pitch -> J5, speed modifier, gripper close limits, Start/End Operation buttons, operation duration timer, and live diagnostics.
+
+**AI Output:**
+Completed brainstorming and grill-me design interview with user and generated implementation plan artifact delta_teleop_plan.md covering Arduino Mega CTRL telemetry (using A6-A11 freed by STM32 UART current sensing), protocol.py DeltaControllerResponse, kinematics.py Delta FK/IK/Jacobian and hybrid J5/J6-locked J1-J4 position IK, pure-Python DualDeltaTeleopController routed strictly through CommandGate, and the Delta Teleop UI panel awaiting explicit plan approval before editing code.
+
+**Priority Points:**
+- `[P2]` Dual Delta-Pen mapping uses Direct J5=Pitch and J6=Roll with 4-DOF J1-J4 Damped Least Squares position IK to prevent orientation singularities and branch flips.
+- `[P2]` Each Delta controller (5 resistive encoders, 1 linear scale potentiometer, 3 pen buttons) wires directly into its own arm Arduino Mega (A6-A11 freed because 6 motor current sensors now connect via STM32 UART, leaving only A0-A5 thermistors on Mega analog pins).
+- `[P2]` Pen button semantics: Clutch is hold-to-pause with bump-free re-anchoring on release; Gripper toggles between 100% open and UI Close Target %; UI Start/End Operation and either pen Start/End button control one shared Operation Session and shared duration timer with per-arm enable toggles.
+- `[P3]` Implementation plan artifact delta_teleop_plan.md created and awaiting user approval; physical hardware testing deferred until controllers are assembled, while offline mocked-CTRL pytest tests are planned.
+
+### Turn 136 — 2026-12-12 23:43
+**User Input:**
+Implement Dual Delta-Pen Teleoperation ('Delta Teleop') across Arduino firmware, serial protocol, Delta/hybrid arm kinematics, CommandGate-routed teleop engine, UI, and offline tests.
+
+**AI Output:**
+Implemented full Dual Delta-Pen Teleoperation pipeline: updated Arduino Mega firmware (config.h, sensor_reader, protocol_parser, arm_a.ino, arm_b.ino) to stream 50 Hz CTRL frames from A6-A11 and digital pins 46-48 while gating off A6-A11 onboard current reads (STM32 UART bridge); added DeltaControllerResponse decoding to app/core/protocol.py; implemented DeltaKinematics (FK/IK/Jacobian/condition number) and ArmKinematics.solve_position_fixed_wrist (J5=Pitch, J6=Roll locked while solving J1-J4 position IK) in app/core/kinematics.py; created zero-Qt DualDeltaTeleopController in app/core/teleop.py with kinematic braking-bounded velocity/acceleration limiting, clutch hold-to-pause with bump-free re-anchoring, custom Gripper Close Target % toggle, shared Operation Session timer, and strict CommandGate routing; created DeltaTeleopPanel UI in app/ui/widgets/delta_teleop_panel.py, replaced the 'Two-arm mimic manual jog' placeholder in ManualJogMode with 'Delta Teleop', and wired CTRL telemetry through MainWindow._on_telemetry_received.
+
+**Priority Points:**
+- `[P2]` DualDeltaTeleopController uses a kinematic braking-bounded velocity/acceleration limiter (v_brake = sqrt(2 * 0.85 * a_lim * |err|)) and restricts the 35-deg IK jump guard to solved joints J1-J4 so direct J5/J6 wrist encoder commands settle without overshoot.
+- `[P2]` Arduino Mega pins A6-A11 are freed from onboard analog current sensing (#define ENABLE_ONBOARD_ANALOG_CURRENT 0 because current sensors connect via STM32 UART) and assigned to the 3 Delta encoders, Pitch, Roll, and Scale Pot, with buttons on digital pins 46-48 (INPUT_PULLUP, active LOW).
+- `[P3]` Replaced Two-arm mimic manual jog with Delta Teleop tab in ManualJogMode, added teleop defaults to arms.yaml.template & storage.py, and wired CTRL packet dispatch in MainWindow._on_telemetry_received.
+- `[P3]` Verified offline suite via QT_QPA_PLATFORM=offscreen bash run_tests.sh -q: 120 passed, 0 failed; Arduino firmware C++ files were verified by inspection only (no arduino-cli or avr-g++ compiler installed in this environment), and physical hardware testing remains deferred until assembly.
+
+### Turn 137 — 2026-12-13 00:00
+**User Input:**
+Clarify what Set Home / Zero and Scale K do, emphasize that the Delta controller has no motors and Speed Modifier controls the arm's speed response, and display numeric deg/s speed beside the percentage slider.
+
+**AI Output:**
+Explained Scale K (pen-slider motion multiplier mapping pen displacement to arm tip displacement) and reference-origin syncing (anchoring pen rest pose to current arm pose with zero motor motion, matching Clutch release). Updated DeltaTeleopPanel UI to rename Speed Modifier label to 'Arm Speed Response:' with an explicit tooltip noting the passive Delta has no motors, added a bidirectional deg/s speed QDoubleSpinBox (6.0-60.0 deg/s) next to the percentage box/slider, and renamed 'Set Home / Zero' buttons to 'Sync Rest Origin' / 'Sync Rest Origin (Both)'.
+
+**Priority Points:**
+- `[P2]` Delta Teleop speed slider controls the robot arm stepper velocity and acceleration limits (Arm Speed Response), never Delta motors since the Delta controller is passive with no motors.
+- `[P3]` Added bidirectional numeric deg/s speed readout/input (speed_deg_spin, 6.0-60.0 deg/s) beside the percentage spinbox/slider in DeltaTeleopPanel and renamed Set Home buttons to Sync Rest Origin for clarity.
+- `[P3]` Verified with QT_QPA_PLATFORM=offscreen ./.venv/bin/python -m pytest tests/test_ui_delta_teleop.py tests/test_ui_jog.py tests/test_teleop.py -v (10 passed).
+
+### Turn 138 — 2026-12-13 00:11
+**User Input:**
+Restrict Delta Teleop tab to controller-driven operation (only Start/End Operation, Arm Speed Response, and Gripper Close Target % controlled from UI) and make Clutch actively re-zero/re-anchor from the controller.
+
+**AI Output:**
+Removed Sync Rest Origin (Both), per-arm Sync Rest Origin, and Toggle Gripper buttons from DeltaTeleopPanel so only Start/End Operation, Arm Speed Response (deg/s and %), Gripper Close Target %, Enable Teleop, and diagnostics remain in the UI. Updated DualDeltaTeleopController.on_controller_telemetry so holding the physical pen Clutch button continuously re-anchors home_d, home_a, and wrist offsets while paused and releasing Clutch resumes tracking seamlessly.
+
+**Priority Points:**
+- `[P1]` Delta Teleop UI must never actuate joint/gripper motion or manual origin resets from GUI buttons; only Start/End Operation, Arm Speed Response, Gripper Close Target %, and Enable Teleop are configured in the UI while teleop motion, gripper open/close, and active re-zeroing come strictly from the physical Delta controllers.
+- `[P2]` Holding the physical pen Clutch button pauses motion and actively re-anchors pen/arm origin poses continuously until released.
+- `[P3]` Verified across the full repository test suite via QT_QPA_PLATFORM=offscreen bash run_tests.sh -q: 120 passed, 0 failed.
+
+### Turn 139 — 2026-12-13 00:19
+**User Input:**
+Add a collapsible operation history list at the bottom of the Delta Teleop tab showing total operation count, date, start/end time, and duration for each completed operation.
+
+**AI Output:**
+Added persistent TeleopOperationRecord storage (load_teleop_operations, append_teleop_operation, clear_teleop_operations in app/core/storage.py writing teleop_operations.json), operation_history tracking inside DualDeltaTeleopController.end_operation (app/core/teleop.py), and a collapsible Operation History drawer (history_toggle_btn, history_drawer, summary header with total count & duration, Clear History button, and 4-column newest-first history_table) at the bottom of DeltaTeleopPanel (app/ui/widgets/delta_teleop_panel.py).
+
+**Priority Points:**
+- `[P3]` Completed Delta-Pen teleoperation sessions (ended via UI or physical pen Start/End button) persist to ~/.local/share/robotarm/teleop_operations.json with operation number, date, start/end timestamps, and duration.
+- `[P3]` DeltaTeleopPanel displays a collapsible Operation History drawer at the bottom showing live total operation count, cumulative duration, newest-first operation rows, and a Clear History control.
+- `[P3]` Verified with QT_QPA_PLATFORM=offscreen bash run_tests.sh -q: 121 passed, 0 failed.
+
+### Turn 140 — 2026-12-13 00:44
+**User Input:**
+Plan historical timestamp graph replay with live date/time clock, keeping existing Monitoring graphs and SQLite database stable, placing past-timestamp replay inside a dedicated sub-tab of Analytics and diagnosis.
+
+**AI Output:**
+Researched TelemetryDatabase, TelemetryManager, MonitorMode, AnalyticsMode, and MainWindow toolbar, aligned on design choices with user, and generated implementation plan historical_graphs_replay_plan.md: adds a 1 Hz live clock badge to MainWindow toolbar, divides AnalyticsMode into Health & Diagnosis + Historical Graphs sub-tabs, shares the single TelemetryManager instance, and uses a one-shot batched SQLite window query plus in-memory sliding replay for Start/Pause playback without disturbing MonitorMode.
+
+**Priority Points:**
+- `[P2]` Keep MonitorMode live Monitoring graphs and its background TelemetryManager SQLite writer completely untouched for stability; place historical Start/End timestamp replay inside Analytics and diagnosis as a separate Historical Graphs sub-tab sharing the single TelemetryManager instance.
+- `[P2]` Historical Graphs uses Start Date/Time, End Date/Time, Window scale (1 min/10 min/1 hr/1 day/Full Range), Info Type, Replay Speed, scrub slider, and animated Start/Pause buttons sweeping across the selected range with zero SQLite queries during animation frames.
+- `[P3]` Created implementation plan artifact historical_graphs_replay_plan.md and awaiting user approval before modifying code.
+
+### Turn 141 — 2026-12-13 00:48
+**User Input:**
+Implement live date/time toolbar clock, split Analytics and diagnosis into Health & Diagnosis + Historical Graphs sub-tabs, and add Start/End timestamp replay with Start/Pause/Reset/Scrub controls without disturbing Monitoring graphs stability.
+
+**AI Output:**
+Added live YYYY-MM-DD HH:MM:SS clock badge (lbl_live_clock) to MainWindow toolbar; added get_recorded_time_bounds(), single-pass query_arm_series_window()/query_arm_window(), and load_monitoring_limits() to app/core/telemetry.py; created HistoricalGraphsPanel (app/ui/widgets/historical_graphs_panel.py) replicating the 14 fixed-axis Monitoring plots with Start/End QDateTimeEdit pickers, window scale selector (1 minute/10 minutes/1 hour/1 day/Full Range), animated Start/Pause/Reset replay with speed multiplier (1x-300x), and interactive scrub slider; divided AnalyticsMode into Health & Diagnosis and Historical Graphs sub-tabs sharing MainWindow's single TelemetryManager instance so MonitorMode and its DB writer remain completely untouched.
+
+**Priority Points:**
+- `[P2]` HistoricalGraphsPanel queries the entire [Start - Window, End] range in a single SQLite pass per arm and animates replay frames purely by slicing in-memory NumPy arrays, ensuring zero SQLite queries or UI stutter during playback and zero interference with MonitorMode.
+- `[P3]` MainWindow top toolbar now displays a live 1 Hz system date/time clock (lbl_live_clock) and shares monitor_mode.manager with analytics_mode.
+- `[P3]` AnalyticsMode now contains two sub-tabs: Health & Diagnosis (existing health matrix and event log) and Historical Graphs (past-timestamp replay).
+- `[P3]` Verified with QT_QPA_PLATFORM=offscreen bash run_tests.sh -q: 124 passed, 0 failed.
+
+### Turn 142 — 2026-12-13 01:22
+**User Input:**
+Reflow Historical Graphs controls into multiple rows so the Analytics and diagnosis tab and right-hand mode tabs panel return to their original width instead of widening horizontally.
+
+**AI Output:**
+Split HistoricalGraphsPanel's single-row 8-widget control bar into 5 compact stacked rows (Info Type/Window/Speed; Start/End DateTime pickers; Start/Pause/Reset/Load DB Range; Cursor/Scrub slider; word-wrapped DB Range caption), reducing HistoricalGraphsPanel minSizeHint width from 1081 px to 462 px and restoring MainWindow.mode_tabs minimum width from 1097 px back down to its original 683 px baseline.
+
+**Priority Points:**
+- `[P3]` HistoricalGraphsPanel controls now use compact stacked rows (minimum width 462 px), restoring MainWindow.mode_tabs minimum width to 683 px with a regression check in tests/test_ui_shell.py.
+- `[P3]` Verified across the full repository test suite via QT_QPA_PLATFORM=offscreen bash run_tests.sh -q: 124 passed, 0 failed.
+
+### Turn 143 — 2026-12-13 01:33
+**User Input:**
+Fix Historical Graphs glitches: cut-off graph lines in 1-minute and 10-minute windows, false needle spikes, and UI lag.
+
+**AI Output:**
+Diagnosed and fixed all three glitches cleanly: (1) replaced fixed-zero-padded grid binning with gap-aware query_arm_points() on TelemetryDatabase and TelemetryManager (bucket size >= 1.0 s matching 1 Hz DB samples, inserting baseline anchors only across genuine inactivity gaps > max(45s, 3*bucket_s)), eliminating artificial 0.0 needle spikes while keeping off-periods at baseline; (2) switched HistoricalGraphsPanel to sliding high-resolution chunk caching centered around the cursor plus +/-1 boundary point slicing in _render_frame() so 1-minute and 10-minute windows render full continuous edge-to-edge lines even across multi-day Start-End ranges; (3) eliminated UI lag by caching axes/labels, disabling redundant PyQtGraph peak downsampling on <=450-point chunks, throttling DB bounds checks, deferring initial render until showEvent, and running replay ticks at 4 Hz (250 ms).
+
+**Priority Points:**
+- `[P2]` HistoricalGraphsPanel uses gap-aware TelemetryManager.query_arm_points() with bucket_s >= 1.0 s and sliding high-res chunk caching plus +-1 boundary slicing so 1-min and 10-min windows render smooth, edge-to-edge waveforms with zero artificial 0.0 spikes.
+- `[P3]` Removed UI lag in HistoricalGraphsPanel via lazy showEvent load, cached axis/label updates, 4 Hz replay timer, and disabling redundant PyQtGraph peak downsampling on already-binned <=450-point chunks.
+- `[P3]` Verified with QT_QPA_PLATFORM=offscreen bash run_tests.sh -q: 125 passed, 0 failed (and verified smooth 60-point 1-min curve on live ~/.local/share/robotarm/monitoring/history.db).
+
+### Turn 144 — 2026-12-13 01:48
+**User Input:**
+Add choosing an operation number from Operation History in Historical Graphs so selecting an operation jumps to its start/end timestamps and shows what happened during that operation.
+
+**AI Output:**
+Added Operation History integration to HistoricalGraphsPanel (app/ui/widgets/historical_graphs_panel.py). Loaded persisted TeleopOperationRecord entries via load_teleop_operations (injectable operations_loader), added a compact Operation dropdown row (with AdjustToMinimumContentsLengthWithIcon and a refresh button) plus wrapped status readout lbl_op_info, and auto-reloaded operations in showEvent. Selecting an operation sets dt_start and dt_end to the recorded started_at and ended_at timestamps, switches Window to Full Range (using min 2.0s floor so short operations fit cleanly), positions the cursor at ended_at to immediately display the full operation, and supports replay/scrubbing across that window. Editing Start/End manually or clicking Load DB Range resets the selector back to Custom Range. Added test_historical_graphs_select_operation_number in tests/test_ui_analytics.py; verified 11 passed in targeted tests and 126 passed, 2 warnings in 49.85s via run_tests.sh.
+
+**Priority Points:**
+- `[P2]` **Architecture:** HistoricalGraphsPanel integrates with persisted TeleopOperationRecord entries via load_teleop_operations() (injectable operations_loader) and auto-refreshes in showEvent plus manual refresh button; selecting an operation sets Start/End bounds, switches Window to Full Range with cursor at ended_at, and resets to Custom Range on manual date edits.
+- `[P2]` **Layout Constraint Preserved:** Used QComboBox.AdjustToMinimumContentsLengthWithIcon and a dedicated compact control row + wrapped lbl_op_info so long operation timestamps never widen the left mode-tabs area.
+- `[P3]` **Completed & Verified:** Operation-number selection and timestamp replay implemented in HistoricalGraphsPanel and tested in test_historical_graphs_select_operation_number; targeted analytics/teleop/shell tests passed (11 passed) and full run_tests.sh passed (126 passed, 2 pre-existing warnings).
+
+### Turn 145 — 2026-12-16 01:09
+**User Input:**
+Upload everything into GitHub.
+
+**AI Output:**
+Verified the full test suite (126 passed, 2 pre-existing warnings via run_tests.sh), performed pre-commit secret checks, and organized all pending work into three clean atomic commits on main: f36330d (dual Delta-Pen teleoperation, operation history, kinematics, and Arduino firmware/protocol), e3166f9 (Historical Graphs replay, gap-aware telemetry queries, operation-number jump, and live toolbar clock), and 4f8a675 (conversation history sync). Attempted git push origin main, which is currently blocked because the stored GitHub token for account m7mod22 in gh/keyring failed authentication (HTTP 401: Bad credentials) and SSH publickey auth is not configured.
+
+**Priority Points:**
+- `[P3]` **Committed Locally on main (Awaiting Push):** Created commits f36330d (Delta-Pen teleop + firmware + operation history), e3166f9 (Historical Graphs replay + gap-aware queries + operation jump + live clock), and 4f8a675 (conversation history sync) after verifying 126 passed in run_tests.sh.
+- `[P3]` **Blocked on GitHub Push:** git push origin main failed with authentication error (Invalid username or token / gh auth status shows HTTP 401: Bad credentials for m7mod22 in keyring, and SSH Permission denied (publickey)). User needs to run gh auth login -h github.com and git push origin main.
