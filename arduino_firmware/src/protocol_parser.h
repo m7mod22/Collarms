@@ -15,6 +15,7 @@ public:
     // Telemetry senders
     void send_pos(uint32_t seq);
     void send_env(uint32_t seq);
+    void send_ctrl(uint32_t seq);
     void send_achieved(uint32_t seq);
     void send_fault(uint32_t seq, uint8_t joint, const char* reason);
     void send_ack(uint32_t seq);

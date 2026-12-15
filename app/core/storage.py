@@ -122,6 +122,28 @@ class ProgramRecord:
         )
 
 
+@dataclass
+class TeleopOperationRecord:
+    """Completed Delta-Pen teleoperation session entry."""
+
+    operation_number: int
+    started_at: str  # Local timestamp string "YYYY-MM-DD HH:MM:SS"
+    ended_at: str    # Local timestamp string "YYYY-MM-DD HH:MM:SS"
+    duration_seconds: float
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> TeleopOperationRecord:
+        return cls(
+            operation_number=int(data.get("operation_number", 1)),
+            started_at=str(data.get("started_at", "")),
+            ended_at=str(data.get("ended_at", "")),
+            duration_seconds=max(0.0, float(data.get("duration_seconds", 0.0))),
+        )
+
+
 # ------------------------------------------------------------------------------
 # Storage Manager Implementation
 # ------------------------------------------------------------------------------
@@ -156,6 +178,7 @@ class StorageManager:
         self._points_dir = self._data_dir / "points"
         self._programs_dir = self._data_dir / "programs"
         self._logs_dir = self._data_dir / "logs"
+        self._teleop_ops_file = self._data_dir / "teleop_operations.json"
         self._config_file = self._config_dir / "arms.yaml"
 
         if template_config_path:
@@ -366,6 +389,85 @@ class StorageManager:
         log_path.touch()
         return log_path
 
+    def load_teleop_config(self) -> Dict[str, Any]:
+        """Load the `teleop` configuration block merged with safe defaults."""
+        defaults: Dict[str, Any] = {
+            "speed_modifier_pct": 60.0,
+            "max_condition_number": 50.0,
+            "delta_params": {
+                "Rb": 60.0,
+                "Rp": 30.0,
+                "rf": 150.0,
+                "re": 250.0,
+                "phi_deg": [-90.0, 30.0, 150.0],
+                "theta_limits_deg": [-30.0, 75.0],
+                "home_d": [0.0, 0.0, -200.0],
+            },
+        }
+        for arm in ("arm_a", "arm_b"):
+            defaults[arm] = {
+                "enabled": True,
+                "gripper_close_target_pct": 15,
+                "scale_min": 0.25,
+                "scale_max": 2.50,
+                "scale_invert": False,
+                "r_map": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                "encoders": [
+                    {"adc_zero": 512.0, "deg_per_adc": 0.26393, "sign": 1}
+                    for _ in range(5)
+                ],
+            }
+
+        try:
+            cfg = self.load_config()
+            raw = cfg.get("teleop", {}) if isinstance(cfg, dict) else {}
+            if not isinstance(raw, dict):
+                return defaults
+            for k, v in raw.items():
+                if isinstance(v, dict) and isinstance(defaults.get(k), dict):
+                    merged = dict(defaults[k])
+                    merged.update(v)
+                    defaults[k] = merged
+                else:
+                    defaults[k] = v
+        except Exception:
+            pass
+        return defaults
+
+    def save_teleop_config(self, teleop_dict: Dict[str, Any]) -> None:
+        """Persist the `teleop` configuration block into arms.yaml atomically."""
+        cfg = self.load_config()
+        if not isinstance(cfg, dict):
+            cfg = {}
+        cfg["teleop"] = teleop_dict
+        self.save_config(cfg)
+
+    def load_teleop_operations(self) -> List[TeleopOperationRecord]:
+        """Load recorded Delta-Pen teleoperation sessions."""
+        if not self._teleop_ops_file.exists():
+            return []
+        try:
+            with open(self._teleop_ops_file, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            if not isinstance(raw, list):
+                return []
+            return [TeleopOperationRecord.from_dict(item) for item in raw if isinstance(item, dict)]
+        except Exception:
+            return []
+
+    def append_teleop_operation(self, record: TeleopOperationRecord) -> List[TeleopOperationRecord]:
+        """Append a completed operation record and persist atomically."""
+        records = self.load_teleop_operations()
+        records.append(record)
+        payload = json.dumps([r.to_dict() for r in records], indent=2)
+        self._atomic_write_text(self._teleop_ops_file, payload)
+        return records
+
+    def clear_teleop_operations(self) -> None:
+        """Delete all saved teleoperation history records."""
+        if self._teleop_ops_file.exists():
+            self._teleop_ops_file.unlink()
+
 
 # ------------------------------------------------------------------------------
 # Global Default Storage Accessors
@@ -394,6 +496,26 @@ def load_config() -> Dict[str, Any]:
 
 def save_config(config_dict: Dict[str, Any]) -> None:
     get_storage().save_config(config_dict)
+
+
+def load_teleop_config() -> Dict[str, Any]:
+    return get_storage().load_teleop_config()
+
+
+def save_teleop_config(teleop_dict: Dict[str, Any]) -> None:
+    get_storage().save_teleop_config(teleop_dict)
+
+
+def load_teleop_operations() -> List[TeleopOperationRecord]:
+    return get_storage().load_teleop_operations()
+
+
+def append_teleop_operation(record: TeleopOperationRecord) -> List[TeleopOperationRecord]:
+    return get_storage().append_teleop_operation(record)
+
+
+def clear_teleop_operations() -> None:
+    get_storage().clear_teleop_operations()
 
 
 def save_point(point: PointRecord) -> Path:

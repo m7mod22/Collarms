@@ -226,3 +226,48 @@ class TestTrajectoryInterpolation:
         max_joint_jump = max(abs(a - b) for a, b in zip(jog_q, target_q))
         assert max_joint_jump < 20.0
 
+
+class TestDeltaAndHybridKinematics:
+    def test_delta_ik_fk_roundtrip_and_jacobian(self):
+        from app.core.kinematics import DeltaKinematicParams, DeltaKinematics
+
+        delta = DeltaKinematics(DeltaKinematicParams())
+        for pt in ([0.0, 0.0, -200.0], [25.0, -15.0, -190.0], [-20.0, 30.0, -220.0]):
+            th = delta.inverse_kinematics(pt)
+            assert th is not None
+            p_rec = delta.forward_kinematics(th)
+            assert p_rec is not None
+            assert np.allclose(p_rec, pt, atol=1e-3)
+            kappa = delta.condition_number(th)
+            assert math.isfinite(kappa) and 1.0 <= kappa < 20.0
+
+    def test_delta_out_of_workspace_rejected(self):
+        from app.core.kinematics import DeltaKinematicParams, DeltaKinematics
+
+        delta = DeltaKinematics(DeltaKinematicParams())
+        assert delta.inverse_kinematics([500.0, 0.0, -200.0]) is None
+
+    def test_solve_position_fixed_wrist_locks_j5_j6(self, arm_a_kinematics):
+        seed_q = [15.0, -25.0, 50.0, 5.0, -10.0, 12.0]
+        base_pose = arm_a_kinematics.forward_kinematics(seed_q, frame="local")
+        target_xyz = [base_pose.x + 15.0, base_pose.y - 10.0, base_pose.z + 10.0]
+
+        desired_j5 = 24.5
+        desired_j6 = -42.0
+        ok, sol_q, err_mm = arm_a_kinematics.solve_position_fixed_wrist(
+            target_xyz,
+            fixed_j5_deg=desired_j5,
+            fixed_j6_deg=desired_j6,
+            seed_joints=seed_q,
+            frame="local",
+        )
+        assert ok is True
+        assert err_mm < 0.5
+        assert sol_q[4] == pytest.approx(desired_j5, abs=1e-6)
+        assert sol_q[5] == pytest.approx(desired_j6, abs=1e-6)
+
+        reached = arm_a_kinematics.forward_kinematics(sol_q, frame="local")
+        assert reached.x == pytest.approx(target_xyz[0], abs=0.5)
+        assert reached.y == pytest.approx(target_xyz[1], abs=0.5)
+        assert reached.z == pytest.approx(target_xyz[2], abs=0.5)
+

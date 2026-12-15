@@ -401,6 +401,224 @@ class ArmKinematics:
         best = min(results, key=lambda r: r[3])
         return best[2] <= pos_tolerance_mm, best[1], best[2]
 
+    def solve_position_fixed_wrist(
+        self,
+        target_xyz_mm: List[float] | Tuple[float, float, float] | np.ndarray,
+        fixed_j5_deg: float,
+        fixed_j6_deg: float,
+        seed_joints: Optional[List[float]] = None,
+        frame: str = "local",
+        max_iterations: int = 40,
+        pos_tolerance_mm: float = 0.5,
+    ) -> Tuple[bool, List[float], float]:
+        """Hybrid 4+2 IK: holds J5 (Pitch) & J6 (Roll) fixed and solves J1-J4 for XYZ position.
+
+        Returns:
+            (success: bool, joint_angles_deg: List[float], position_error_mm: float)
+        """
+        target_pt = np.asarray(target_xyz_mm, dtype=float).reshape(3)
+        if frame == "cell":
+            p_hom = np.array([target_pt[0], target_pt[1], target_pt[2], 1.0], dtype=float)
+            target_pos = (self._t_base_inv @ p_hom)[:3]
+        else:
+            target_pos = target_pt
+
+        limits = self.params.joint_limits
+        q5 = max(limits[4][0], min(limits[4][1], float(fixed_j5_deg)))
+        q6 = max(limits[5][0], min(limits[5][1], float(fixed_j6_deg)))
+
+        q = np.array(seed_joints if seed_joints is not None else [0.0] * 6, dtype=float)
+        q_seed_14 = q[:4].copy()
+        q[4] = q5
+        q[5] = q6
+
+        damping_sq = 0.08 ** 2
+        eye3 = np.eye(3, dtype=float)
+        eye4 = np.eye(4, dtype=float)
+
+        best_err = float("inf")
+        best_q = q.tolist()
+
+        for _ in range(max_iterations):
+            for i in range(4):
+                lo, hi = limits[i]
+                if q[i] < lo:
+                    q[i] = lo
+                elif q[i] > hi:
+                    q[i] = hi
+            q[4] = q5
+            q[5] = q6
+
+            t_ee, J = self._fk_ee_and_jacobian(q)
+            pos_err = target_pos - t_ee[:3, 3]
+            err_norm = float(np.linalg.norm(pos_err))
+
+            if err_norm < best_err:
+                best_err = err_norm
+                best_q = q.tolist()
+
+            if err_norm <= pos_tolerance_mm:
+                return True, q.tolist(), err_norm
+
+            # 3x4 positional Jacobian for J1..J4 with null-space posture regularization
+            J_pos = J[:3, :4]
+            A = J_pos @ J_pos.T + damping_sq * eye3
+            J_pinv = J_pos.T @ np.linalg.inv(A)
+            dq_task_rad = J_pinv @ pos_err
+            null_proj = eye4 - J_pinv @ J_pos
+            dq_null_deg = -0.05 * (null_proj @ (q[:4] - q_seed_14))
+            dq_deg = np.degrees(dq_task_rad) + dq_null_deg
+
+            step_norm = float(np.linalg.norm(dq_deg))
+            if step_norm > 15.0:
+                dq_deg = (dq_deg / step_norm) * 15.0
+
+            q[:4] += dq_deg
+
+        # Final clamp & evaluate best candidate
+        for i in range(4):
+            lo, hi = limits[i]
+            best_q[i] = max(lo, min(hi, float(best_q[i])))
+        best_q[4] = q5
+        best_q[5] = q6
+        return best_err <= pos_tolerance_mm, best_q, best_err
+
+
+@dataclass
+class DeltaKinematicParams:
+    """Geometric parameters for the 3-DOF passive Delta controller mechanism (mm, deg)."""
+
+    Rb: float = 60.0
+    Rp: float = 30.0
+    rf: float = 150.0
+    re: float = 250.0
+    phi_deg: Tuple[float, float, float] = (-90.0, 30.0, 150.0)
+    theta_limits_deg: Tuple[float, float] = (-30.0, 75.0)
+    home_d: Tuple[float, float, float] = (0.0, 0.0, -200.0)
+
+
+class DeltaKinematics:
+    """Forward Kinematics, Inverse Kinematics, and Jacobian for a 3-DOF Delta robot."""
+
+    def __init__(self, params: Optional[DeltaKinematicParams] = None) -> None:
+        self.params = params or DeltaKinematicParams()
+
+    def forward_kinematics(self, theta_deg: List[float] | Tuple[float, float, float] | np.ndarray) -> Optional[np.ndarray]:
+        """Compute pen platform [x, y, z] in mm from 3 motor angles (deg) via sphere intersection.
+
+        Returns None when the sphere intersection fails or the configuration is degenerate.
+        """
+        th = np.radians(np.asarray(theta_deg, dtype=float).reshape(3))
+        dp = self.params
+        phi = np.radians(np.asarray(dp.phi_deg, dtype=float))
+
+        centers = np.zeros((3, 3), dtype=float)
+        for i in range(3):
+            u = np.array([math.cos(phi[i]), math.sin(phi[i]), 0.0], dtype=float)
+            centers[i, :] = (dp.Rb - dp.Rp + dp.rf * math.cos(th[i])) * u + np.array(
+                [0.0, 0.0, -dp.rf * math.sin(th[i])], dtype=float
+            )
+
+        v12 = centers[1] - centers[0]
+        d = float(np.linalg.norm(v12))
+        if d < 1e-9:
+            return None
+        ex = v12 / d
+
+        v13 = centers[2] - centers[0]
+        ii = float(np.dot(ex, v13))
+        ey = v13 - ii * ex
+        ny = float(np.linalg.norm(ey))
+        if ny < 1e-9:
+            return None
+        ey = ey / ny
+        jj = float(np.dot(ey, v13))
+        if abs(jj) < 1e-9:
+            return None
+        ez = np.cross(ex, ey)
+
+        x = d / 2.0
+        y = (ii * ii + jj * jj) / (2.0 * jj) - (ii / jj) * x
+        z2 = dp.re * dp.re - x * x - y * y
+        if z2 < 0.0:
+            return None
+        zs = math.sqrt(z2)
+
+        p1 = centers[0] + x * ex + y * ey + zs * ez
+        p2 = centers[0] + x * ex + y * ey - zs * ez
+        # Select the suspended pen branch below the base plane
+        return p1 if p1[2] < p2[2] else p2
+
+    def inverse_kinematics(self, p_mm: List[float] | Tuple[float, float, float] | np.ndarray) -> Optional[np.ndarray]:
+        """Compute 3 Delta motor angles (deg) from pen position [x, y, z] in mm.
+
+        Returns None when unreachable or outside theta_limits_deg.
+        """
+        p = np.asarray(p_mm, dtype=float).reshape(3)
+        dp = self.params
+        phi = np.radians(np.asarray(dp.phi_deg, dtype=float))
+        th_deg = np.zeros(3, dtype=float)
+        th_lo, th_hi = dp.theta_limits_deg
+
+        for i in range(3):
+            u = np.array([math.cos(phi[i]), math.sin(phi[i]), 0.0], dtype=float)
+            vt = np.array([-math.sin(phi[i]), math.cos(phi[i]), 0.0], dtype=float)
+            xr = float(np.dot(u, p))
+            yt = float(np.dot(vt, p))
+            z = float(p[2])
+            a = xr + dp.Rp - dp.Rb
+            A = -2.0 * dp.rf * a
+            B = 2.0 * dp.rf * z
+            C = dp.re * dp.re - dp.rf * dp.rf - a * a - yt * yt - z * z
+            rho = math.hypot(A, B)
+            if rho < 1e-9 or abs(C) > rho:
+                return None
+            base = math.atan2(B, A)
+            delta = math.acos(max(-1.0, min(1.0, C / rho)))
+            cands = (base - delta, base + delta)
+
+            chosen = None
+            for cand in cands:
+                elbow_outward = (dp.Rb + dp.rf * math.cos(cand)) - (xr + dp.Rp) > 0.0
+                if elbow_outward:
+                    # Wrap to [-pi, pi]
+                    ang_rad = math.atan2(math.sin(cand), math.cos(cand))
+                    ang_deg = math.degrees(ang_rad)
+                    if th_lo <= ang_deg <= th_hi:
+                        chosen = ang_deg
+                        break
+            if chosen is None:
+                return None
+            th_deg[i] = chosen
+
+        return th_deg
+
+    def compute_jacobian(self, theta_deg: List[float] | Tuple[float, float, float] | np.ndarray) -> Optional[np.ndarray]:
+        """Compute 3x3 Jacobian d(pen_xyz)/d(theta_rad) in mm/rad via central difference."""
+        th_deg = np.asarray(theta_deg, dtype=float).reshape(3)
+        h_rad = 1e-5
+        h_deg = math.degrees(h_rad)
+        J = np.zeros((3, 3), dtype=float)
+        for i in range(3):
+            e = np.zeros(3, dtype=float)
+            e[i] = h_deg
+            p_plus = self.forward_kinematics(th_deg + e)
+            p_minus = self.forward_kinematics(th_deg - e)
+            if p_plus is None or p_minus is None:
+                return None
+            J[:, i] = (p_plus - p_minus) / (2.0 * h_rad)
+        return J
+
+    def condition_number(self, theta_deg: List[float] | Tuple[float, float, float] | np.ndarray) -> float:
+        """Return Jacobian condition number kappa(J) or inf near singularities."""
+        J = self.compute_jacobian(theta_deg)
+        if J is None:
+            return float("inf")
+        try:
+            return float(np.linalg.cond(J))
+        except np.linalg.LinAlgError:
+            return float("inf")
+
 
 # --- Cartesian Jogging ---
 

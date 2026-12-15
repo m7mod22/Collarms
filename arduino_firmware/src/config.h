@@ -42,13 +42,23 @@
 #define PIN_THERM_J5        A4
 #define PIN_THERM_J6        A5
 
-// Current Sensors / Ammeters (e.g. ACS712-05B or shunt amplifier, 2.5V zero)
-#define PIN_CURRENT_J1      A6
-#define PIN_CURRENT_J2      A7
-#define PIN_CURRENT_J3      A8
-#define PIN_CURRENT_J4      A9
-#define PIN_CURRENT_J5      A10
-#define PIN_CURRENT_J6      A11
+// Current sensing was offloaded to an external STM32 board over UART,
+// freeing A6 - A15 on the Mega 2560 for the handheld Delta controller.
+#define ENABLE_ONBOARD_ANALOG_CURRENT 0
+
+// DELTA-PEN TELEOP CONTROLLER INPUTS (Arduino Mega A6 - A11 & Digital 46 - 48)
+// 5 resistive encoders + 1 linear scale potentiometer slider
+#define PIN_CTRL_DELTA_1    A6
+#define PIN_CTRL_DELTA_2    A7
+#define PIN_CTRL_DELTA_3    A8
+#define PIN_CTRL_PITCH      A9
+#define PIN_CTRL_ROLL       A10
+#define PIN_CTRL_SCALE_POT  A11
+
+// 3 pen pushbuttons wired active-LOW with internal pull-ups (INPUT_PULLUP)
+#define PIN_CTRL_BTN_CLUTCH   46
+#define PIN_CTRL_BTN_GRIPPER  47
+#define PIN_CTRL_BTN_OP       48
 
 // END EFFECTOR GRIPPER SERVO / PWM
 #define PIN_GRIPPER_PWM     44
@@ -72,6 +82,7 @@
 
 // TIMING & SAMPLING RATES
 #define TELEMETRY_ENC_HZ    50    // 50 Hz joint angle telemetry (20 ms interval)
+#define TELEMETRY_CTRL_HZ   50    // 50 Hz Delta controller telemetry (20 ms interval)
 #define TELEMETRY_ENV_HZ    10    // 10 Hz temperature & current telemetry (100 ms interval)
 #define WATCHDOG_TIMEOUT_MS 150   // Decelerate and hold if host PING is missed > 150 ms
 #define SETTLING_TIME_MS    150   // Milliseconds to wait after steps finish before deadband check

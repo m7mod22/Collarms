@@ -332,6 +332,24 @@ void ProtocolParser::send_env(uint32_t seq) {
     Serial.println();
 }
 
+void ProtocolParser::send_ctrl(uint32_t seq) {
+    const DeltaControllerData& ctrl = _sensors.get_delta_controller_data();
+    Serial.print(F("CTRL "));
+    Serial.print(seq);
+
+    for (uint8_t i = 0; i < 6; i++) {
+        Serial.print(' ');
+        Serial.print(ctrl.adc_raw[i]);
+    }
+    Serial.print(' ');
+    Serial.print(ctrl.clutch_pressed ? 1 : 0);
+    Serial.print(' ');
+    Serial.print(ctrl.gripper_pressed ? 1 : 0);
+    Serial.print(' ');
+    Serial.print(ctrl.op_pressed ? 1 : 0);
+    Serial.println();
+}
+
 bool ProtocolParser::is_heartbeat_alive() const {
     return (millis() - _last_ping_ms <= WATCHDOG_TIMEOUT_MS);
 }

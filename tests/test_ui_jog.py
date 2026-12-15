@@ -56,10 +56,10 @@ def test_jog_panel_structure(jog_setup):
 
 def test_manual_jog_mode_tabs(jog_setup):
     panel, mode, gate, arm_a, arm_b = jog_setup
-    # Verify sub-tabs: Direct manual jog & Two-arm mimic manual jog (placeholder)
+    # Verify sub-tabs: Direct manual jog & Delta Teleop
     assert mode.sub_tabs.count() == 2
     assert mode.sub_tabs.tabText(0) == "Direct manual jog"
-    assert mode.sub_tabs.tabText(1) == "Two-arm mimic manual jog"
+    assert mode.sub_tabs.tabText(1) == "Delta Teleop"
 
 
 def test_jog_slider_button_sync_and_telemetry(jog_setup):

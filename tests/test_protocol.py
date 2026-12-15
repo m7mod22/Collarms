@@ -214,9 +214,37 @@ def test_protocol_v2_response_decoding():
     assert resp.encoder_angles_deg == [0.1, 44.9, -90.1, 0.0, 29.8, 0.1]
 
 
+def test_ctrl_delta_controller_decoding():
+    from app.core.protocol import DeltaControllerResponse
+
+    # Sequenced CTRL frame
+    resp = decode_line("CTRL 55 512 520 500 612 412 800 1 0 1\n")
+    assert isinstance(resp, DeltaControllerResponse)
+    assert resp.seq == 55
+    assert resp.raw_adc == [512, 520, 500, 612, 412, 800]
+    assert resp.clutch_pressed is True
+    assert resp.gripper_pressed is False
+    assert resp.op_pressed is True
+
+    # Unsequenced CTRL frame + ADC clamping
+    resp2 = decode_line("CTRL -5 1024 512 512 512 0 0 1 0\n")
+    assert isinstance(resp2, DeltaControllerResponse)
+    assert resp2.seq is None
+    assert resp2.raw_adc == [0, 1023, 512, 512, 512, 0]
+    assert resp2.clutch_pressed is False
+    assert resp2.gripper_pressed is True
+    assert resp2.op_pressed is False
+
+    # Malformed CTRL frame
+    err = decode_line("CTRL 512 512 512\n")
+    assert isinstance(err, ErrorResponse)
+    assert err.error_code == FaultCode.INVALID_COMMAND
+
+
 if __name__ == "__main__":
     test_no_qt_imports()
     test_command_encoding()
     test_response_decoding()
     test_protocol_v2_response_decoding()
+    test_ctrl_delta_controller_decoding()
     print("ALL PROTOCOL TESTS PASSED SUCCESSFULLY!")

@@ -312,6 +312,16 @@ class ConfigOkResponse:
 
 
 @dataclass(frozen=True)
+class DeltaControllerResponse:
+    """Delta-Pen teleop controller telemetry (6 raw ADC channels + 3 buttons)."""
+    raw_adc: List[int]
+    clutch_pressed: bool = False
+    gripper_pressed: bool = False
+    op_pressed: bool = False
+    seq: Optional[int] = None
+
+
+@dataclass(frozen=True)
 class ErrorResponse:
     """Error response (ERR)."""
     error_code: int
@@ -322,6 +332,7 @@ ResponseType = Union[
     PongResponse,
     PositionResponse,
     EnvironmentResponse,
+    DeltaControllerResponse,
     StatusResponse,
     AckResponse,
     AchievedResponse,
@@ -419,6 +430,32 @@ def decode_line(line: str) -> Optional[ResponseType]:
             return EnvironmentResponse(
                 temperatures_c=temps,
                 currents_ma=currs,
+                seq=seq,
+            )
+
+        elif verb == "CTRL":
+            # Formats:
+            # CTRL <seq> a0..a5 clutch grip op (10 args -> 11 tokens)
+            # CTRL a0..a5 clutch grip op (9 args -> 10 tokens)
+            args = tokens[1:]
+            seq = None
+            if len(args) == 10:
+                seq = int(args[0])
+                args = args[1:]
+            if len(args) != 9:
+                return ErrorResponse(
+                    error_code=FaultCode.INVALID_COMMAND,
+                    message=f"CTRL expected 9 or 10 fields, got {len(tokens) - 1}",
+                )
+            raw_adc = [max(0, min(1023, int(float(t)))) for t in args[:6]]
+            clutch_pressed = int(args[6]) != 0
+            gripper_pressed = int(args[7]) != 0
+            op_pressed = int(args[8]) != 0
+            return DeltaControllerResponse(
+                raw_adc=raw_adc,
+                clutch_pressed=clutch_pressed,
+                gripper_pressed=gripper_pressed,
+                op_pressed=op_pressed,
                 seq=seq,
             )
 

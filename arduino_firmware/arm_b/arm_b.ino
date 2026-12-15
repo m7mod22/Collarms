@@ -21,8 +21,10 @@ ProtocolParser parser(engine, sensors);
 
 // Telemetry Timing
 uint32_t last_pos_telemetry_ms = 0;
+uint32_t last_ctrl_telemetry_ms = 0;
 uint32_t last_env_telemetry_ms = 0;
 uint32_t pos_seq = 0;
+uint32_t ctrl_seq = 0;
 uint32_t env_seq = 0;
 
 void setup() {
@@ -67,7 +69,14 @@ void loop() {
         parser.send_pos(pos_seq++);
     }
 
-    // 7. 10 Hz Environmental Telemetry Stream (every 100 ms)
+    // 7. High-Rate 50 Hz Delta Controller Telemetry Stream (every 20 ms)
+    if (now_ms - last_ctrl_telemetry_ms >= (1000 / TELEMETRY_CTRL_HZ)) {
+        last_ctrl_telemetry_ms = now_ms;
+        sensors.read_delta_controller();
+        parser.send_ctrl(ctrl_seq++);
+    }
+
+    // 8. 10 Hz Environmental Telemetry Stream (every 100 ms)
     if (now_ms - last_env_telemetry_ms >= (1000 / TELEMETRY_ENV_HZ)) {
         last_env_telemetry_ms = now_ms;
         sensors.read_all_environment();

@@ -363,3 +363,54 @@ monitoring:
     last_3_months: 7776000  # 90 days
     last_6_months: 15552000 # 180 days
 
+
+# ==============================================================================
+# DUAL DELTA-PEN TELEOPERATION CONFIGURATION
+# ==============================================================================
+teleop:
+  speed_modifier_pct: 60.0
+  max_condition_number: 50.0
+  delta_params:
+    Rb: 60.0
+    Rp: 30.0
+    rf: 150.0
+    re: 250.0
+    phi_deg: [-90.0, 30.0, 150.0]
+    theta_limits_deg: [-30.0, 75.0]
+    home_d: [0.0, 0.0, -200.0]
+
+  arm_a:
+    enabled: true
+    gripper_close_target_pct: 15
+    scale_min: 0.25
+    scale_max: 2.50
+    scale_invert: false
+    r_map:
+      - [1.0, 0.0, 0.0]
+      - [0.0, 1.0, 0.0]
+      - [0.0, 0.0, 1.0]
+    encoders:
+      # [th1, th2, th3, pitch, roll] -> ADC-to-degree linear calibration
+      - { adc_zero: 512.0, deg_per_adc: 0.26393, sign: 1 }
+      - { adc_zero: 512.0, deg_per_adc: 0.26393, sign: 1 }
+      - { adc_zero: 512.0, deg_per_adc: 0.26393, sign: 1 }
+      - { adc_zero: 512.0, deg_per_adc: 0.26393, sign: 1 }
+      - { adc_zero: 512.0, deg_per_adc: 0.26393, sign: 1 }
+
+  arm_b:
+    enabled: true
+    gripper_close_target_pct: 15
+    scale_min: 0.25
+    scale_max: 2.50
+    scale_invert: false
+    r_map:
+      - [1.0, 0.0, 0.0]
+      - [0.0, 1.0, 0.0]
+      - [0.0, 0.0, 1.0]
+    encoders:
+      - { adc_zero: 512.0, deg_per_adc: 0.26393, sign: 1 }
+      - { adc_zero: 512.0, deg_per_adc: 0.26393, sign: 1 }
+      - { adc_zero: 512.0, deg_per_adc: 0.26393, sign: 1 }
+      - { adc_zero: 512.0, deg_per_adc: 0.26393, sign: 1 }
+      - { adc_zero: 512.0, deg_per_adc: 0.26393, sign: 1 }
+
