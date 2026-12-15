@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSplitter,
+    QTabWidget,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -42,9 +43,11 @@ from app.core.telemetry import (
     MotorHealthStatus,
     MotorTelemetrySample,
     SystemHealthStatus,
+    TelemetryManager,
     evaluate_motor_health,
     evaluate_system_health,
 )
+from app.ui.widgets.historical_graphs_panel import HistoricalGraphsPanel
 
 logger = logging.getLogger(__name__)
 
@@ -189,11 +192,13 @@ class AnalyticsMode(QWidget):
         self,
         gate: CommandGate,
         arm_links: Dict[str, BaseArmLink],
+        telemetry_manager: Optional[TelemetryManager] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
         self.gate = gate
         self.arm_links = arm_links
+        self.telemetry_manager = telemetry_manager
         self.storage = StorageManager()
 
         # Cache of latest 12 motor samples with realistic NEMA 17 profiles at 12V
@@ -221,7 +226,10 @@ class AnalyticsMode(QWidget):
 
     def _build_ui(self) -> None:
         root_layout = QVBoxLayout(self)
-        root_layout.setContentsMargins(0, 0, 0, 0)
+        root_layout.setContentsMargins(4, 4, 4, 4)
+
+        self.sub_tabs = QTabWidget(self)
+        root_layout.addWidget(self.sub_tabs)
 
         from app.ui.theme import configure_scroll_area
 
@@ -368,10 +376,20 @@ class AnalyticsMode(QWidget):
         splitter.setStretchFactor(1, 2)
 
         self.scroll_area.setWidget(scroll_content)
-        root_layout.addWidget(self.scroll_area)
+        self.sub_tabs.addTab(self.scroll_area, "Health & Diagnosis")
+
+        self.historical_graphs_panel = HistoricalGraphsPanel(
+            telemetry_manager=self.telemetry_manager,
+            parent=self,
+        )
+        self.sub_tabs.addTab(self.historical_graphs_panel, "Historical Graphs")
 
         # Seed initial system start log entry
         self._log_event("SYSTEM", "Core", "INFO", "Online", "Diagnostics engine initialized successfully.")
+
+    def cleanup(self) -> None:
+        if hasattr(self, "historical_graphs_panel"):
+            self.historical_graphs_panel.cleanup()
 
     def on_telemetry(self, arm_name: str, response: any) -> None:
         """Processes incoming telemetry and refreshes card matrices."""

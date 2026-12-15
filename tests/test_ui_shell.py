@@ -70,3 +70,13 @@ def test_teach_mode_auto_hides_terminals(test_setup):
     # Switch back to Monitor mode (tab index 0)
     window.mode_tabs.setCurrentIndex(0)
     assert not window.terminal_panel.isHidden()
+
+
+def test_live_toolbar_clock_and_shared_telemetry_manager(test_setup):
+    window, gate, arm_a, arm_b = test_setup
+    assert hasattr(window, "lbl_live_clock")
+    clock_txt = window.lbl_live_clock.text()
+    assert len(clock_txt) == 19 and "-" in clock_txt and ":" in clock_txt
+    assert window.analytics_mode.telemetry_manager is window.monitor_mode.manager
+    assert window.analytics_mode.minimumSizeHint().width() <= window.monitor_mode.minimumSizeHint().width()
+    assert window.mode_tabs.minimumSizeHint().width() <= 685

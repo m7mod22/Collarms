@@ -403,3 +403,87 @@ class TestTelemetryManager:
         assert len(mgr._uncommitted_samples) == 0
         db_samples_after = mgr.db.get_recent_samples("arm_a", 1, limit=5)
         assert len(db_samples_after) == 0
+
+    def test_recorded_time_bounds_and_batched_arm_window(self, temp_db_path):
+        """Verify get_recorded_time_bounds and single-pass query_arm_window across 6 joints + total power."""
+        mgr = TelemetryManager(db_path=temp_db_path)
+        t0 = 1_700_000_000.0
+        batch = []
+        for step in range(10):
+            ts = t0 + step * 30.0
+            for j_id in range(1, 7):
+                batch.append(
+                    MotorTelemetrySample(
+                        arm="arm_a",
+                        joint_id=j_id,
+                        target_deg=0.0,
+                        actual_deg=0.0,
+                        current_ma=500.0 * j_id,  # 0.5A..3.0A
+                        voltage_v=12.0,
+                        temperature_c=30.0 + j_id,
+                        timestamp=ts,
+                    )
+                )
+        mgr.db.insert_raw_batch(batch)
+
+        bounds = mgr.get_recorded_time_bounds()
+        assert bounds is not None
+        assert bounds[0] == pytest.approx(t0)
+        assert bounds[1] == pytest.approx(t0 + 270.0)
+
+        t_grid, j_series, tot_pwr = mgr.query_arm_window(
+            "arm_a", t0 - 10.0, t0 + 280.0, metric="current", num_bins=30
+        )
+        assert len(t_grid) == 30
+        assert set(j_series.keys()) == {1, 2, 3, 4, 5, 6}
+        assert max(j_series[2]) == pytest.approx(1.0, abs=0.05)
+        # Sum of (0.5..3.0) A * 12V = 10.5 A * 12V = 126 W
+        assert max(tot_pwr) == pytest.approx(126.0, abs=1.0)
+        mgr.stop()
+
+    def test_query_arm_points_no_false_spikes_and_gap_drops(self, temp_db_path):
+        """Continuous 1 Hz runs must not drop to 0.0 spikes, while large off-gaps cleanly anchor baseline."""
+        mgr = TelemetryManager(db_path=temp_db_path)
+        t0 = 1_700_000_000.0
+        batch = []
+        # Session 1: 90 consecutive 1 Hz samples at steady 1.2 A
+        for sec in range(90):
+            batch.append(
+                MotorTelemetrySample(
+                    arm="arm_a",
+                    joint_id=1,
+                    target_deg=0.0,
+                    actual_deg=0.0,
+                    current_ma=1200.0,
+                    voltage_v=12.0,
+                    temperature_c=40.0,
+                    timestamp=t0 + sec,
+                )
+            )
+        # Session 2 after a 5-minute (300s) idle gap: 60s at steady 1.5 A
+        t1 = t0 + 390.0
+        for sec in range(60):
+            batch.append(
+                MotorTelemetrySample(
+                    arm="arm_a",
+                    joint_id=1,
+                    target_deg=0.0,
+                    actual_deg=0.0,
+                    current_ma=1500.0,
+                    voltage_v=12.0,
+                    temperature_c=42.0,
+                    timestamp=t1 + sec,
+                )
+            )
+        mgr.db.insert_raw_batch(batch)
+
+        # Within Session 1 (1-minute window), there must be ZERO 0.0 dropouts/spikes
+        t_pts, j_pts, _ = mgr.query_arm_points("arm_a", t0, t0 + 60.0, metric="current", max_points=450)
+        assert len(t_pts) >= 55
+        assert min(j_pts[1]) == pytest.approx(1.2, abs=0.05)
+
+        # Spanning both sessions, the 300s gap must drop cleanly to 0.0 while keeping sessions smooth
+        t_all, j_all, _ = mgr.query_arm_points("arm_a", t0, t1 + 60.0, metric="current", max_points=450)
+        assert min(j_all[1]) == pytest.approx(0.0, abs=1e-6)
+        assert max(j_all[1]) == pytest.approx(1.5, abs=0.05)
+        mgr.stop()

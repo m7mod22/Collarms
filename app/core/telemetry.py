@@ -402,6 +402,200 @@ class TelemetryDatabase:
 
             return x_vals, y_vals
 
+    def get_recorded_time_bounds(self) -> Optional[Tuple[float, float]]:
+        """Return (min_timestamp, max_timestamp) stored in telemetry_raw, or None if empty."""
+        with self._lock, self._get_connection() as conn:
+            row = conn.execute(
+                "SELECT MIN(timestamp), MAX(timestamp) FROM telemetry_raw"
+            ).fetchone()
+        if not row or row[0] is None or row[1] is None:
+            return None
+        return float(row[0]), float(row[1])
+
+    def query_arm_series_window(
+        self,
+        arm: str,
+        start_time: float,
+        end_time: float,
+        metric: str = "current",
+        num_bins: int = 600,
+    ) -> Tuple[List[float], Dict[int, List[float]], List[float]]:
+        """Fetch all 6 joints and total arm power across [start_time, end_time] in one SQLite pass.
+
+        Returns:
+            (timestamps, joint_series_dict_1_to_6, total_power_w_series)
+        """
+        if end_time <= start_time:
+            return [], {j: [] for j in range(1, 7)}, []
+
+        bins = max(10, int(num_bins))
+        span = float(end_time - start_time)
+        bucket_s = span / float(bins)
+        default_val = 25.0 if metric == "temperature" else 0.0
+
+        t_grid = [start_time + (i + 0.5) * bucket_s for i in range(bins)]
+        joint_series: Dict[int, List[float]] = {j: [default_val] * bins for j in range(1, 7)}
+        total_power: List[float] = [0.0] * bins
+
+        with self._lock, self._get_connection() as conn:
+            cursor = conn.execute(
+                """
+                SELECT
+                    CAST((timestamp - ?) / ? AS INTEGER) AS b_idx,
+                    joint_id,
+                    AVG(current_ma / 1000.0) AS avg_curr_a,
+                    AVG(temperature_c) AS avg_temp_c,
+                    AVG(power_w) AS avg_pwr_w
+                FROM telemetry_raw
+                WHERE arm = ? AND timestamp BETWEEN ? AND ?
+                GROUP BY b_idx, joint_id
+                ORDER BY b_idx ASC
+                """,
+                (start_time, bucket_s, arm, start_time, end_time),
+            )
+            for row in cursor.fetchall():
+                b_idx = min(bins - 1, max(0, int(row[0])))
+                j_id = int(row[1])
+                if 1 <= j_id <= 6:
+                    if metric == "current":
+                        joint_series[j_id][b_idx] = float(row[2])
+                    elif metric == "temperature":
+                        joint_series[j_id][b_idx] = float(row[3])
+                    else:
+                        joint_series[j_id][b_idx] = float(row[4])
+                    total_power[b_idx] += float(row[4])
+
+        return t_grid, joint_series, total_power
+
+    def _query_populated_arm_buckets(
+        self,
+        arm: str,
+        start_time: float,
+        end_time: float,
+        metric: str,
+        bucket_s: float,
+        actual_bins: int,
+    ) -> Dict[int, Tuple[Dict[int, float], float]]:
+        populated: Dict[int, Tuple[Dict[int, float], float]] = {}
+        with self._lock, self._get_connection() as conn:
+            cursor = conn.execute(
+                """
+                SELECT
+                    CAST((timestamp - ?) / ? AS INTEGER) AS b_idx,
+                    joint_id,
+                    AVG(current_ma / 1000.0) AS avg_curr_a,
+                    AVG(temperature_c) AS avg_temp_c,
+                    AVG(power_w) AS avg_pwr_w
+                FROM telemetry_raw
+                WHERE arm = ? AND timestamp BETWEEN ? AND ?
+                GROUP BY b_idx, joint_id
+                ORDER BY b_idx ASC
+                """,
+                (start_time, bucket_s, arm, start_time, end_time),
+            )
+            for row in cursor.fetchall():
+                b_idx = min(actual_bins - 1, max(0, int(row[0])))
+                j_id = int(row[1])
+                if 1 <= j_id <= 6:
+                    j_map, tot_p = populated.setdefault(b_idx, ({}, 0.0))
+                    if metric == "current":
+                        j_map[j_id] = float(row[2])
+                    elif metric == "temperature":
+                        j_map[j_id] = float(row[3])
+                    else:
+                        j_map[j_id] = float(row[4])
+                    populated[b_idx] = (j_map, tot_p + float(row[4]))
+        return populated
+
+    def query_arm_points(
+        self,
+        arm: str,
+        start_time: float,
+        end_time: float,
+        metric: str = "current",
+        max_points: int = 450,
+    ) -> Tuple[List[float], Dict[int, List[float]], List[float]]:
+        """Query recorded points across [start_time, end_time] without empty-bin zero spikes."""
+        if end_time <= start_time:
+            return [], {j: [] for j in range(1, 7)}, []
+
+        span = float(end_time - start_time)
+        bins = max(10, int(max_points))
+        bucket_s = max(1.0, span / float(bins))
+        actual_bins = max(1, int(math.ceil(span / bucket_s)))
+        default_val = 25.0 if metric == "temperature" else 0.0
+
+        populated = self._query_populated_arm_buckets(
+            arm=arm,
+            start_time=start_time,
+            end_time=end_time,
+            metric=metric,
+            bucket_s=bucket_s,
+            actual_bins=actual_bins,
+        )
+        return self._assemble_gap_aware_series(
+            populated=populated,
+            start_time=start_time,
+            end_time=end_time,
+            bucket_s=bucket_s,
+            default_val=default_val,
+        )
+
+    @staticmethod
+    def _assemble_gap_aware_series(
+        populated: Dict[int, Tuple[Dict[int, float], float]],
+        start_time: float,
+        end_time: float,
+        bucket_s: float,
+        default_val: float,
+    ) -> Tuple[List[float], Dict[int, List[float]], List[float]]:
+        """Build time series inserting baseline anchors only across genuine inactivity gaps."""
+        if not populated:
+            return [start_time, end_time], {j: [default_val, default_val] for j in range(1, 7)}, [0.0, 0.0]
+
+        t_out: List[float] = []
+        j_out: Dict[int, List[float]] = {j: [] for j in range(1, 7)}
+        tot_out: List[float] = []
+
+        gap_thresh = max(45.0, bucket_s * 3.0)
+        sorted_bins = sorted(populated.keys())
+
+        def _append_baseline(t_val: float) -> None:
+            t_out.append(t_val)
+            for j in range(1, 7):
+                j_out[j].append(default_val)
+            tot_out.append(0.0)
+
+        first_t = min(end_time, start_time + (sorted_bins[0] + 0.5) * bucket_s)
+        if first_t - start_time > gap_thresh:
+            _append_baseline(start_time)
+            _append_baseline(max(start_time, first_t - min(bucket_s * 0.5, (first_t - start_time) * 0.25)))
+
+        prev_t: Optional[float] = None
+        last_vals: Dict[int, float] = {j: default_val for j in range(1, 7)}
+        for b_idx in sorted_bins:
+            t_b = min(end_time, start_time + (b_idx + 0.5) * bucket_s)
+            if prev_t is not None and (t_b - prev_t) > gap_thresh:
+                edge = min(bucket_s * 0.5, (t_b - prev_t) * 0.25)
+                _append_baseline(prev_t + edge)
+                _append_baseline(t_b - edge)
+
+            j_map, tot_p = populated[b_idx]
+            t_out.append(t_b)
+            for j in range(1, 7):
+                if j in j_map:
+                    last_vals[j] = j_map[j]
+                j_out[j].append(last_vals[j])
+            tot_out.append(tot_p)
+            prev_t = t_b
+
+        if prev_t is not None and (end_time - prev_t) > gap_thresh:
+            edge = min(bucket_s * 0.5, (end_time - prev_t) * 0.25)
+            _append_baseline(prev_t + edge)
+            _append_baseline(end_time)
+
+        return t_out, j_out, tot_out
+
     def seed_historical_samples_if_empty(self) -> None:
         """Seeds realistic historical telemetry (spanning past 7 days) if database is fresh."""
         try:
@@ -959,6 +1153,133 @@ class TelemetryManager:
 
         return x_vals, y_vals
 
+    def get_recorded_time_bounds(self) -> Optional[Tuple[float, float]]:
+        """Return earliest and latest timestamps across SQLite and uncommitted cache."""
+        bounds = self.db.get_recorded_time_bounds()
+        with self._lock:
+            if self._uncommitted_samples:
+                u_min = min(s.timestamp for s in self._uncommitted_samples)
+                u_max = max(s.timestamp for s in self._uncommitted_samples)
+                if bounds is None:
+                    return u_min, u_max
+                return min(bounds[0], u_min), max(bounds[1], u_max)
+        return bounds
+
+    def query_arm_window(
+        self,
+        arm: str,
+        start_time: float,
+        end_time: float,
+        metric: str = "current",
+        num_bins: int = 600,
+    ) -> Tuple[List[float], Dict[int, List[float]], List[float]]:
+        """Query all 6 joints + total arm power across [start_time, end_time] and merge uncommitted samples."""
+        t_grid, joint_series, total_power = self.db.query_arm_series_window(
+            arm=arm,
+            start_time=start_time,
+            end_time=end_time,
+            metric=metric,
+            num_bins=num_bins,
+        )
+        if not t_grid:
+            return t_grid, joint_series, total_power
+
+        bins = len(t_grid)
+        span = float(end_time - start_time)
+        bucket_s = span / float(bins)
+
+        with self._lock:
+            if self._uncommitted_samples:
+                joint_buckets: Dict[int, Dict[int, List[Tuple[float, float]]]] = {}
+                for s in self._uncommitted_samples:
+                    if s.arm == arm and (start_time <= s.timestamp <= end_time):
+                        b_idx = min(bins - 1, max(0, int((s.timestamp - start_time) / bucket_s)))
+                        if metric == "current":
+                            m_val = s.current_ma / 1000.0
+                        elif metric == "temperature":
+                            m_val = s.temperature_c
+                        else:
+                            m_val = s.power_w
+                        joint_buckets.setdefault(b_idx, {}).setdefault(s.joint_id, []).append(
+                            (m_val, s.power_w)
+                        )
+
+                for b_idx, j_map in joint_buckets.items():
+                    total_pwr_bin = 0.0
+                    for j_id, pairs in j_map.items():
+                        if 1 <= j_id <= 6:
+                            joint_series[j_id][b_idx] = sum(p[0] for p in pairs) / len(pairs)
+                            total_pwr_bin += sum(p[1] for p in pairs) / len(pairs)
+                    total_power[b_idx] = total_pwr_bin
+
+        return t_grid, joint_series, total_power
+
+    def query_arm_points(
+        self,
+        arm: str,
+        start_time: float,
+        end_time: float,
+        metric: str = "current",
+        max_points: int = 450,
+    ) -> Tuple[List[float], Dict[int, List[float]], List[float]]:
+        """Query gap-aware recorded points across [start_time, end_time] + uncommitted samples."""
+        if end_time <= start_time:
+            return [], {j: [] for j in range(1, 7)}, []
+
+        span = float(end_time - start_time)
+        bins = max(10, int(max_points))
+        bucket_s = max(1.0, span / float(bins))
+        actual_bins = max(1, int(math.ceil(span / bucket_s)))
+        default_val = 25.0 if metric == "temperature" else 0.0
+
+        populated = self.db._query_populated_arm_buckets(
+            arm=arm,
+            start_time=start_time,
+            end_time=end_time,
+            metric=metric,
+            bucket_s=bucket_s,
+            actual_bins=actual_bins,
+        )
+
+        with self._lock:
+            if self._uncommitted_samples:
+                u_buckets: Dict[int, Dict[int, List[Tuple[float, float]]]] = {}
+                for s in self._uncommitted_samples:
+                    if s.arm == arm and (start_time <= s.timestamp <= end_time):
+                        b_idx = min(actual_bins - 1, max(0, int((s.timestamp - start_time) / bucket_s)))
+                        if metric == "current":
+                            m_val = s.current_ma / 1000.0
+                        elif metric == "temperature":
+                            m_val = s.temperature_c
+                        else:
+                            m_val = s.power_w
+                        u_buckets.setdefault(b_idx, {}).setdefault(s.joint_id, []).append(
+                            (m_val, s.power_w)
+                        )
+
+                for b_idx, j_map in u_buckets.items():
+                    existing_j, _ = populated.get(b_idx, ({}, 0.0))
+                    merged_j = dict(existing_j)
+                    for j_id, pairs in j_map.items():
+                        if 1 <= j_id <= 6:
+                            merged_j[j_id] = sum(p[0] for p in pairs) / len(pairs)
+                    # Recompute total power cleanly across joints in this bucket
+                    if metric == "power":
+                        tot_p = sum(merged_j.values())
+                    else:
+                        tot_p = populated.get(b_idx, ({}, 0.0))[1]
+                        if tot_p == 0.0:
+                            tot_p = sum(sum(p[1] for p in pairs) / len(pairs) for pairs in j_map.values())
+                    populated[b_idx] = (merged_j, tot_p)
+
+        return self.db._assemble_gap_aware_series(
+            populated=populated,
+            start_time=start_time,
+            end_time=end_time,
+            bucket_s=bucket_s,
+            default_val=default_val,
+        )
+
     def get_latest_sample(self, arm: str, joint_id: int) -> Optional[MotorTelemetrySample]:
         """Returns the most recent sample from in-memory cache."""
         with self._lock:
@@ -975,18 +1296,40 @@ class TelemetryManager:
             statuses = [s.health_status for s in self._cache.values()]
         return evaluate_system_health(statuses)
 
-    def get_latest_sample(self, arm: str, joint_id: int) -> Optional[MotorTelemetrySample]:
-        """Returns the most recent sample from in-memory cache."""
-        with self._lock:
-            return self._cache.get(self._cache_key(arm, joint_id))
 
-    def get_all_latest(self) -> Dict[str, MotorTelemetrySample]:
-        """Returns a snapshot of the latest samples for all 12 motors."""
-        with self._lock:
-            return dict(self._cache)
+def load_monitoring_limits(storage: Optional[StorageManager] = None) -> Dict[str, object]:
+    """Load monitoring voltage and graph axis limits from arms.yaml with safe defaults."""
+    mgr = storage or StorageManager()
+    try:
+        cfg = mgr.load_config()
+    except Exception:
+        cfg = {}
 
-    def get_overall_health(self) -> Tuple[SystemHealthStatus, str]:
-        """Evaluates health across all active joints in memory."""
-        with self._lock:
-            statuses = [s.health_status for s in self._cache.values()]
-        return evaluate_system_health(statuses)
+    mon_cfg = cfg.get("monitoring", {}) if isinstance(cfg, dict) else {}
+    voltage_v = float(mon_cfg.get("voltage_v", 12.0))
+    gl = mon_cfg.get("graph_limits", {})
+
+    curr_cfg = gl.get("current", {})
+    min_curr_a = float(curr_cfg.get("min_ma", 0.0)) / 1000.0
+    max_curr_a = float(curr_cfg.get("max_ma", 3000.0)) / 1000.0
+
+    temp_cfg = gl.get("temperature", {})
+    y_lim_temp = (float(temp_cfg.get("min_c", 15.0)), float(temp_cfg.get("max_c", 85.0)))
+
+    pwr_cfg = gl.get("power", {})
+    max_motor_w = (
+        max_curr_a * voltage_v
+        if pwr_cfg.get("auto_from_current", True)
+        else float(pwr_cfg.get("max_motor_w", 36.0))
+    )
+    min_w = float(pwr_cfg.get("min_w", 0.0))
+    y_lim_power_motor = (min_w, max_motor_w)
+    y_lim_power_total = (min_w, float(pwr_cfg.get("max_total_w", 240.0)))
+
+    return {
+        "voltage_v": voltage_v,
+        "y_lim_current": (min_curr_a, max_curr_a),
+        "y_lim_temp": y_lim_temp,
+        "y_lim_power_motor": y_lim_power_motor,
+        "y_lim_power_total": y_lim_power_total,
+    }

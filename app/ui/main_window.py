@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import os
+from datetime import datetime
 from pathlib import Path
 from typing import Dict, Optional
 
@@ -40,6 +41,7 @@ from app.core.arm_link import BaseArmLink
 from app.core.gate import CommandGate, SafetyState
 from app.core.protocol import (
     ArmState,
+    DeltaControllerResponse,
     JogCommand,
     MoveJointsCommand,
     PositionResponse,
@@ -303,6 +305,29 @@ class MainWindow(QMainWindow):
         self.collision_badge.setStyleSheet("background-color: #22543d; color: #68d391; border: 1px solid #38a169; border-radius: 6px; padding: 4px 10px; font-weight: 700; font-size: 11px;")
         toolbar.addWidget(self.collision_badge)
 
+        toolbar.addSeparator()
+
+        # 7. Live System Date & Time Clock
+        self.lbl_live_clock = QLabel(datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+        self.lbl_live_clock.setAlignment(Qt.AlignCenter)
+        self.lbl_live_clock.setToolTip("Current live system date and time")
+        self.lbl_live_clock.setStyleSheet(
+            "font-family: monospace; background-color: #151822; color: #90cdf4; "
+            "border: 1px solid #2d3748; border-radius: 6px; padding: 4px 10px; "
+            "font-weight: 700; font-size: 11px; margin-left: 4px;"
+        )
+        toolbar.addWidget(self.lbl_live_clock)
+
+        self._clock_timer = QTimer(self)
+        self._clock_timer.setInterval(1000)
+        self._clock_timer.timeout.connect(self._update_live_clock)
+        self._clock_timer.start()
+
+    def _update_live_clock(self) -> None:
+        txt = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        if self.lbl_live_clock.text() != txt:
+            self.lbl_live_clock.setText(txt)
+
     def _build_mode_tabs(self) -> None:
         """Create tab views for each of the 6 application modes."""
         from app.ui.modes.monitor_mode import MonitorMode
@@ -321,7 +346,12 @@ class MainWindow(QMainWindow):
         self.mode_tabs.addTab(self.teach_mode, "Teach")
         self.run_program_mode = RunProgramMode(gate=self.gate, arm_links=self.arm_links, parent=self)
         self.mode_tabs.addTab(self.run_program_mode, "Run program")
-        self.analytics_mode = AnalyticsMode(gate=self.gate, arm_links=self.arm_links, parent=self)
+        self.analytics_mode = AnalyticsMode(
+            gate=self.gate,
+            arm_links=self.arm_links,
+            telemetry_manager=self.monitor_mode.manager,
+            parent=self,
+        )
         self.mode_tabs.addTab(self.analytics_mode, "Analytics and diagnosis")
         self.show_hide_mode = ShowHideMode(main_window=self, parent=self)
         self.mode_tabs.addTab(self.show_hide_mode, "Options")
@@ -552,6 +582,11 @@ class MainWindow(QMainWindow):
                     if labels[i].text() != txt:
                         labels[i].setText(txt)
 
+        elif isinstance(response, DeltaControllerResponse):
+            manual_widget = getattr(self, "manual_jog_mode", getattr(self, "manual_mode", None))
+            if manual_widget and hasattr(manual_widget, "on_controller_telemetry"):
+                manual_widget.on_controller_telemetry(arm_name, response)
+
         elif isinstance(response, StatusResponse):
             self._update_arm_state_badge(arm_name, response.state)
             # Log significant status changes
@@ -761,6 +796,13 @@ class MainWindow(QMainWindow):
                 self.twin_view.close()
         except Exception as exc:
             logger.warning(f"Error stopping ROS 2 workspace during closeEvent: {exc}")
+        try:
+            if hasattr(self, "_clock_timer"):
+                self._clock_timer.stop()
+            if hasattr(self, "analytics_mode") and hasattr(self.analytics_mode, "cleanup"):
+                self.analytics_mode.cleanup()
+        except Exception:
+            pass
         try:
             if hasattr(self, "monitor_mode"):
                 if hasattr(self.monitor_mode, "_ui_timer"):
