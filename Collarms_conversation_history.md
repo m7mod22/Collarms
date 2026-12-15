@@ -4,8 +4,8 @@
 > **For any AI assistant opening this project:** Read the **Priority Index** below first. Strictly follow `P1` rules, respect `P2` architecture/workflow/preferences/mistakes, and use `P3` for current state. Consult the **Turn-by-Turn Log** for full context. After every meaningful input or successful output, append the next Turn (summarize code by what it is meant to do and its architecture—never dump raw source code) and update the Priority Index.
 
 - **Project:** Collarms Project
-- **Last Updated:** 2026-12-16T01:09:29+02:00
-- **Total Turns:** 145
+- **Last Updated:** 2026-12-16T01:19:39+02:00
+- **Total Turns:** 147
 
 ---
 
@@ -203,6 +203,8 @@
 - `[Turn 144]` **Completed & Verified:** Operation-number selection and timestamp replay implemented in HistoricalGraphsPanel and tested in test_historical_graphs_select_operation_number; targeted analytics/teleop/shell tests passed (11 passed) and full run_tests.sh passed (126 passed, 2 pre-existing warnings).
 - `[Turn 145]` **Committed Locally on main (Awaiting Push):** Created commits f36330d (Delta-Pen teleop + firmware + operation history), e3166f9 (Historical Graphs replay + gap-aware queries + operation jump + live clock), and 4f8a675 (conversation history sync) after verifying 126 passed in run_tests.sh.
 - `[Turn 145]` **Blocked on GitHub Push:** git push origin main failed with authentication error (Invalid username or token / gh auth status shows HTTP 401: Bad credentials for m7mod22 in keyring, and SSH Permission denied (publickey)). User needs to run gh auth login -h github.com and git push origin main.
+- `[Turn 146]` **Updated README.md:** Documented the full Collarms architecture, safety zones, Delta-Pen teleoperation, Historical Graphs replay + operation jump, XDG paths, and a clean project-only directory tree excluding build artifacts, caches, and conversation history files.
+- `[Turn 147]` **Updated README.md (Detailed + Approachable):** Added 7 core Key Concepts, air-gap safety zone table, hardware/firmware/protocol deep dive, mode-by-mode UI guide, XDG storage paths, and clean project-only structure tree.
 
 ---
 
@@ -2883,3 +2885,23 @@ Verified the full test suite (126 passed, 2 pre-existing warnings via run_tests.
 **Priority Points:**
 - `[P3]` **Committed Locally on main (Awaiting Push):** Created commits f36330d (Delta-Pen teleop + firmware + operation history), e3166f9 (Historical Graphs replay + gap-aware queries + operation jump + live clock), and 4f8a675 (conversation history sync) after verifying 126 passed in run_tests.sh.
 - `[P3]` **Blocked on GitHub Push:** git push origin main failed with authentication error (Invalid username or token / gh auth status shows HTTP 401: Bad credentials for m7mod22 in keyring, and SSH Permission denied (publickey)). User needs to run gh auth login -h github.com and git push origin main.
+
+### Turn 146 — 2026-12-16 01:16
+**User Input:**
+Update README.md describing everything about the Collarms project using the conversation history and update the repository tree with only project-relevant files (excluding build and history artifacts).
+
+**AI Output:**
+Rewrote README.md to reflect the complete current Collarms architecture and feature set from Collarms_conversation_history.md and verified source files: Brain/Muscle firmware split (Arduino Mega DDA + AS5600 + STM32 UART + Delta-Pen inputs), CommandGate predictive air-gap collision guard and E-Stop latch, parallel DLS IK and coordinated MoveJ, Dual Delta-Pen teleoperation and Operation History, all UI modes (TwinView, Monitor, Manual Control, Teach & Run, Analytics with Historical Graphs replay and operation-number jump, Options with Show & Hide and Safety Options), XDG storage paths (monitoring/history.db, teleop_operations.json), and a clean project-only repository tree excluding build outputs, caches, and history files.
+
+**Priority Points:**
+- `[P3]` **Updated README.md:** Documented the full Collarms architecture, safety zones, Delta-Pen teleoperation, Historical Graphs replay + operation jump, XDG paths, and a clean project-only directory tree excluding build artifacts, caches, and conversation history files.
+
+### Turn 147 — 2026-12-16 01:19
+**User Input:**
+Make README.md more detailed, include key concepts, and simplify it for anyone to understand while remaining technical.
+
+**AI Output:**
+Expanded README.md with a dedicated Section 1 (Key Concepts) explaining Brain/Muscle separation, the single CommandGate chokepoint, surface-to-surface air-gap collision zones with a summary table, shared world frame (0,0,0), joint-angle teaching vs 3D visualization, hybrid Delta-Pen teleoperation, and two-lane Sync sequencing in plain yet technical language. Also added a Technical Architecture Deep Dive covering firmware pins/protocol, parallel IK/swept gate checks, and every UI mode, alongside XDG storage paths and the clean project-only directory tree.
+
+**Priority Points:**
+- `[P3]` **Updated README.md (Detailed + Approachable):** Added 7 core Key Concepts, air-gap safety zone table, hardware/firmware/protocol deep dive, mode-by-mode UI guide, XDG storage paths, and clean project-only structure tree.

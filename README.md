@@ -1,12 +1,53 @@
 # Collarms — Dual Robotic Arm Control System
 
-A precision desktop control application for two 6-DOF stepper-driven robotic arms on Ubuntu, featuring real-time 3D PyVista/VTK digital twin visualization, ROS 2 + MoveIt 2 surface-to-surface collision avoidance, a single `CommandGate` safety chokepoint, parallel Inverse Kinematics, coordinated multi-axis motion, dual-lane program sequencing, and YAML-configurable SQLite telemetry history.
+**Collarms** is an Ubuntu desktop control suite for operating **two 6-DOF stepper-driven robotic arms** working together in a shared workspace. It combines a dark-themed PySide6 interface, a real-time 60 FPS 3D PyVista/VTK digital twin, ROS 2 + MoveIt 2 collision avoidance, parallel Inverse Kinematics, passive Dual Delta-Pen teleoperation, dual-lane program sequencing, and SQLite live & historical telemetry replay—plus a full software simulator (`--fake`) so everything can be developed and tested without physical hardware.
 
 ---
 
-## 1. Quick Start (Turnkey Setup on Any Ubuntu Machine)
+## 1. Key Concepts (How Collarms Works)
 
-To clone and run this application on any Ubuntu machine (Ubuntu 22.04 LTS or 24.04 LTS):
+If you are new to the project, these 7 core ideas explain the entire architecture:
+
+1. **Brain / Muscle Separation (PC vs. Arduino)**
+   * **Brain (Ubuntu App in `app/` + ROS 2):** Handles Inverse Kinematics, collision prediction, trajectory planning, program sequencing, 3D rendering, and database logging.
+   * **Muscle (Two Arduino Mega 2560s in `arduino_firmware/`):** Only executes low-level step pulses (`Timer1` Bresenham/DDA) and streams back encoder, temperature, current, and Delta-Pen sensor readings at `50 Hz`.
+   * **Why:** Keeping heavy math off the microcontroller ensures deterministic stepper timing while making kinematics and safety logic easy to upgrade on the PC.
+
+2. **Single `CommandGate` Safety Chokepoint (`app/core/gate.py`)**
+   * Every motion command—whether from a UI slider, `-`/`+` step button, Cartesian XYZ jog, Delta-Pen controller, Teach/Run program, homing, or terminal—must pass through `CommandGate.check_move_viability()` before `CommandGate.submit_command()` sends it to the arm.
+   * No UI widget or background loop can bypass the gate.
+
+3. **Surface-to-Surface Air-Gap Collision Zones (`app/core/ros_client.py`)**
+   * Collision distance is measured as the **air gap between arm surfaces** (centerline distance minus `95.0 mm`), verified by both a `50 Hz` analytical link-segment calculator and MoveIt 2 STL mesh checks (`/safety_state`):
+
+   | Zone | Surface Air Gap | Speed Scale | System Behavior |
+   | :--- | :--- | :--- | :--- |
+   | **SAFE / FAR** | `> 150 mm` | `1.0×` | Normal motion |
+   | **CLOSE** | `90 – 150 mm` | `0.6×` | Automatic slowdown applied to active & new moves |
+   | **DANGER** | `50 – 90 mm` | `0.8×` | Slowdown + operator confirmation prompt (unless overridden in Expert Mode) |
+   | **COLLISION / STOP** | `≤ 50 mm` | `0.0×` | Predictive Guard blocks move before start; active contact latches **`E-STOP ENGAGED (CLICK TO CLEAR)`** |
+
+4. **Shared World Frame `(0, 0, 0)`**
+   * The world origin sits at the **midpoint between Arm A and Arm B** (`1.2 m` apart, facing each other). Both arms' URDF transforms, 3D twin meshes, collision checks, and symmetric mirroring reference this shared coordinate frame.
+
+5. **Teach in Joint Angles, Visualize in 3D**
+   * Saved points store **actual joint angles** (`J1–J6` from AS5600 encoders) rather than only Cartesian `XYZ`. Cartesian coordinates are shown for reference, ensuring physical repeatability even if kinematic parameters are tuned or swapped later.
+   * Both the 3D Digital Twin and UI angle readouts track `encoder_angles_deg` directly so the screen always matches physical reality.
+
+6. **Hybrid Delta-Pen Teleoperation (`app/core/teleop.py`)**
+   * Each arm can be guided in real time by a passive (unpowered) Delta-Pen stylus wired into its Arduino:
+     * Stylus **X / Y / Z** translation drives **J1–J4** via 4-DOF Damped Least Squares (DLS) position IK.
+     * Stylus **Pitch → J5** and **Roll → J6** map directly to the wrist joints to avoid orientation singularities and wrist flips.
+     * A **Clutch** button pauses motion and continuously re-anchors the rest origin for bump-free resumption.
+
+7. **Two-Lane Sequencing & `Sync` Barriers (`app/core/program.py`)**
+   * Programs run **Arm A** and **Arm B** as two parallel command lanes (`MoveJ`, `MoveL` SLERP, `MoveC` 3-point arc, `Gripper`, `Wait`, `Sync`). A built-in **deadlock validator** checks cross-arm `Sync` pairings before execution begins.
+
+---
+
+## 2. Quick Start (Ubuntu 22.04 / 24.04)
+
+Clone the repository and run the turnkey installer:
 
 ```bash
 git clone https://github.com/m7mod22/Collarms.git "Collarms Project"
@@ -14,105 +55,131 @@ cd "Collarms Project"
 bash packaging/setup_all.sh
 ```
 
-### What `setup_all.sh` automates:
-1. **System & Graphics Libraries**: Installs `python3-pip`, `python3-venv`, `python3-dev`, `python3-pil`, `cmake`, `build-essential`, `libxcb-cursor0`, `libxkbcommon-x11-0`, and OpenGL/VTK runtime libraries (`libgl1`, `libglu1-mesa`, `libegl1`).
-2. **USB Permissions**: Configures `udev` rules and `dialout` group membership so Arduino USB serial ports (`/dev/ttyACM*`, `/dev/ttyUSB*`) are accessible without `sudo`.
-3. **ROS 2 & MoveIt 2**: Detects or installs ROS 2 (Jazzy for 24.04 Noble / Humble for 22.04 Jammy), along with `robot-state-publisher`, `joint-state-publisher-gui`, `rviz2`, `xacro`, `tf2-ros`, and MoveIt 2 (`moveit-core`, `moveit-ros-move-group`, `moveit-kinematics`, `moveit-planners-ompl`, `moveit-plugins`, `moveit-configs-utils`, `moveit-ros-visualization`).
-4. **ROS 2 Workspace Build**: Runs `rosdep install` and `colcon build` inside `ros2_ws/` so all custom URDF, mesh, MoveIt 2, and collision monitor packages are compiled into `ros2_ws/install/`.
-5. **Python Virtual Environment**: Creates `.venv` and installs all Python dependencies from [`requirements.txt`](requirements.txt) / [`app/requirements.txt`](app/requirements.txt) (`PySide6`, `pyvista`, `pyvistaqt`, `vtk`, `pyqtgraph`, `numpy`, `scipy`, `pyserial`, `PyYAML`, `Pillow`, etc.).
-6. **System Integration**: Installs the `Collarms` `.desktop` launcher and links `~/.local/bin/collarms` and `~/.local/bin/robotarm`.
-7. **Self-Verification**: Runs the automated test suite (`run_tests.sh`) to confirm everything works cleanly.
+### What `packaging/setup_all.sh` automates:
+1. **System & Graphics Libraries**: Installs Python build tools, Qt6 cursor/XKB runtime packages (`libxcb-cursor0`, `libxkbcommon-x11-0`), and OpenGL/VTK libraries (`libgl1`, `libglu1-mesa`, `libegl1`).
+2. **USB Serial Permissions**: Installs `udev` rules and adds your user to `dialout` so Arduino ports (`/dev/ttyACM*`, `/dev/ttyUSB*`) work without `sudo`.
+3. **ROS 2 & MoveIt 2**: Installs ROS 2 (`Jazzy` on Ubuntu 24.04 / `Humble` on Ubuntu 22.04), `rviz2`, `xacro`, `tf2-ros`, and MoveIt 2 packages.
+4. **ROS 2 Workspace Build**: Sanitizes active virtualenvs and builds `ros2_ws/` via `rosdep` + `colcon build`.
+5. **Python Environment**: Creates `.venv/` and installs pinned dependencies from [`requirements.txt`](requirements.txt) / [`app/requirements.txt`](app/requirements.txt) (`PySide6`, `pyvista`, `pyvistaqt`, `vtk`, `pyqtgraph`, `numpy`, `scipy`, `pyserial`, `PyYAML`, `Pillow`, `platformdirs`).
+6. **Desktop Launcher**: Installs the `Collarms` desktop entry and symlinks `~/.local/bin/collarms` and `~/.local/bin/robotarm`.
+7. **Self-Verification**: Runs `./run_tests.sh` to confirm the setup passes all automated checks.
 
 ---
 
-## 2. Running the Application
+## 3. Running & Testing
 
-### Software Simulation Mode (No hardware needed)
 ```bash
+# Software simulation mode (no physical Arduinos required)
 collarms --fake
-```
-*(or `robotarm --fake` / `./packaging/launch_app.sh --fake`)*
 
-### Live Hardware Mode
-```bash
+# Live hardware mode (auto-detects USB ports, or pass them explicitly)
 collarms
-```
-*(or specify serial ports: `collarms --port-a /dev/ttyACM0 --port-b /dev/ttyACM1`)*
+collarms --port-a /dev/ttyACM0 --port-b /dev/ttyACM1
 
-### Running Automated Tests
-```bash
+# Headless automated test suite
 ./run_tests.sh
 ```
 
----
-
-## 3. Core Architecture & Capabilities
-
-### Brain / Muscle Split & Closed-Loop Hardware Sync
-* **Arduino Mega Firmware (`arduino_firmware/`)**: Executes low-level coordinated multi-axis Timer1 Bresenham/DDA step generation (`MOVE`, `MOVE_Q`, `JOG`, `STOP`, `HOME`, `GRIPPER`, `PING`) and streams AS5600 12-bit magnetic encoder, thermistor temperature, and driver current telemetry back at 50 Hz.
-* **Host Control Application (`app/`)**: Performs kinematics, trajectory interpolation, program sequencing, telemetry persistence, 3D digital twin rendering, and collision management on the PC.
-* **Dead-Man Heartbeat**: The host emits `PING <seq>` every 50 ms; if an Arduino loses heartbeat for >150 ms, it halts motors independently.
-
-### Single Command Gate & Predictive Collision Guard ([`app/core/gate.py`](app/core/gate.py), [`app/core/ros_client.py`](app/core/ros_client.py))
-* **Universal Chokepoint**: Every motion source—sliders, Step/Go-To buttons, Cartesian IK jog, Teach/Run two-lane programs, symmetric mirroring, homing, and Quad-Terminal commands—is validated through `CommandGate.check_move_viability` and dispatched through `CommandGate.submit_command`.
-* **Surface-to-Surface Air-Gap Collision Zones**:
-  * **FAR / SAFE** (`> 150 mm`): Normal speed (`1.0×`).
-  * **CLOSE** (`90 – 150 mm`): Automatic `0.6×` speed scaling.
-  * **DANGER** (`50 – 90 mm`): Automatic `0.8×` speed scaling + operator confirmation prompt.
-  * **COLLISION / STOP** (`≤ 50 mm`): Predictive Guard blocks the move before hardware moves, triggers immediate controlled hold (`STOP`) on contact risk, and latches `E-STOP ENGAGED (CLICK TO CLEAR)` for explicit recovery.
-* **Swept & In-Flight Target Protection**: Predictive Guard merges partial joint commands (`targets_dict`) with active in-flight targets, checks intermediate trajectory waypoints (`~10°` adaptive density), and evaluates against both the other arm's instantaneous pose and active target pose.
-
-### Parallel Inverse Kinematics & Coordinated Execution ([`app/core/kinematics.py`](app/core/kinematics.py), [`app/core/arm_link.py`](app/core/arm_link.py))
-* **Parallel IK Compilation**: `ArmKinematics.inverse_kinematics` caches static link-origin and tool-flange matrices, uses single-pass `SO(3)` Jacobian/FK evaluation (`_fk_ee_and_jacobian`), and solves all candidate seeds concurrently via a `ThreadPoolExecutor` (`_IK_EXECUTOR`), picking the converged joint branch closest to the current pose.
-* **Parallel Multi-Axis Execution**: Both simulation (`FakeArmLink` / `scripts/arduino_simulator.py`) and firmware (`motion_engine.cpp`) synchronize all 6 joints on a shared progress profile so every joint starts, moves proportionally in parallel, and arrives simultaneously.
-
-### Application Modes & 3D Digital Twin (`app/ui/`)
-* **3D Digital Twin (`twin_view.py`)**: 60 FPS PyVista/VTK STL workcell viewport driven by encoder telemetry, automatic ROS 2 MoveIt collision workspace lifecycle management, and on-demand external RViz2 viewer button.
-* **Monitor (`monitor_mode.py`)**: Live joint telemetry, thermal/current health badges, and PyQtGraph historical charts backed by SQLite (`3.0 Hz` sampling, `300 s` disk flush, `30`-day / `1500 MB` retention configurable in `arms.yaml`) with Pause/Clear controls and `0–240 W` dual-arm power graphing.
-* **Manual Jog (`manual_mode.py`, `jog_panel.py`)**: 6-DOF sliders, Step/Go-To controls, Arm Home, parallel Cartesian XYZ/Rx IK jog, and Symmetric Movement mirroring.
-* **Teach & Run Program (`teach_mode.py`, `run_mode.py`, `program.py`)**: Two-lane Arm A / Arm B sequencer supporting `MoveJ`, `MoveL` (SLERP), `MoveC` (3-point arc), `Gripper`, `Wait`, and cross-arm `Sync` barriers.
-* **Analytics & Diagnosis (`analytics_mode.py`)**: Per-joint thermal, current, and lost-step health evaluation feeding the top-bar Arm A / Arm B health indicators.
-* **Options (`show_hide_mode.py`)**:
-  * **Show & Hide**: Customize panel/tab visibility and layout presets.
-  * **Safety Options**: Toggle **Predictive Guard** and **Expert Mode** with independent nested checkboxes for **Live Slider Drag** (25 Hz continuous dragging with collision-boundary clamping and clean popup release), **Skip Danger Zone Confirmation Popups (50–90 mm)**, and **Suppress Blocking Warning Popups**.
+*(You can also launch via `robotarm --fake` or `./packaging/launch_app.sh --fake`.)*
 
 ---
 
-## 4. Configuration & Data Paths (XDG Standards)
-* **Config**: `~/.config/robotarm/arms.yaml` (auto-seeded from `app/config/arms.yaml.template`, including editable `monitoring.history_recording` parameters).
-* **Data**: `~/.local/share/robotarm/{points,programs,logs,telemetry.db}` managed via [`app/core/storage.py`](app/core/storage.py) and [`app/core/telemetry.py`](app/core/telemetry.py).
+## 4. Technical Architecture Deep Dive
+
+### Hardware, Firmware & Serial Protocol (`arduino_firmware/`, `app/core/protocol.py`)
+* **Proportional Deadband Control:** Stepper motion uses proportional encoder feedback correction with deadband (not full PID) across 6 joints driven by `DRV8825` drivers and 12-bit `AS5600` magnetic encoders (`4096` counts/rev mapped per joint gear/pulley ratio, zeroed on homing).
+* **Direct Bit-Banged I2C:** Encoders connect directly via software I2C (shared Pin `28` SCL + per-encoder SDA pins—no `TCA9548A` multiplexer).
+* **Sensors & Delta-Pen Wiring:**
+  * `A0–A5`: Motor driver/motor thermistors.
+  * `STM32 UART`: Offloads 6-channel motor current sensing (`#define ENABLE_ONBOARD_ANALOG_CURRENT 0`).
+  * `A6–A11` + Digital Pins `46–48` (`INPUT_PULLUP`): Freed analog pins read the 3 Delta encoders, Pitch, Roll, and Scale Pot; digital pins read **Clutch**, **Gripper**, and **Start/End Operation** buttons, streamed as `CTRL` packets.
+* **Dead-Man Watchdog:** The PC sends `PING <seq>` every `50 ms`; if firmware misses heartbeats for `> 150 ms`, it halts all axes independently.
+
+### Kinematics & Predictive Collision Guard (`app/core/kinematics.py`, `app/core/gate.py`)
+* **Parallel IK Compilation:** `ArmKinematics.inverse_kinematics` caches static link/tool matrices, computes single-pass `SO(3)` FK + Jacobian (`_fk_ee_and_jacobian`), and evaluates all candidate seeds in parallel via `ThreadPoolExecutor`, returning the converged branch closest to the current pose.
+* **Coordinated Parallel Motion:** Both `FakeArmLink` (time-synchronized S-curve interpolation) and Arduino firmware (`motion_engine.cpp`) scale axis speeds proportionally so all 6 joints start and reach their targets simultaneously.
+* **Swept & In-Flight Gate Checks:** `CommandGate.check_move_viability` merges partial commands (`targets_dict`) with active in-flight targets, sweeps intermediate waypoints every `~10°`, validates joint limits (`[-180°, 180°]`), checks symmetric follower arms before moving the leader, and evaluates predicted clearance against both the other arm's current pose and active target pose.
+
+### UI Modes & Digital Twin (`app/ui/`)
+* **Top Header & Quad Terminals (`main_window.py`, `terminal_panel.py`):** Global **E-Stop** latch/clear button, **Home Both Arms**, per-arm state (`IDLE`, `MANUAL`, `RUNNING`, `FAULT`) & health badges, live air-gap **Collision** badge, **1 Hz system clock**, and a 4-pane collapsible terminal with Arm A / Arm B / Safety / System filters.
+* **3D Digital Twin (`twin_view.py`):** 60 FPS PyVista/VTK Kinova Gen3 STL workcell driven by encoder telemetry, auto-managed ROS 2 MoveIt 2 launch/shutdown, and an on-demand **Launch External RViz2** button.
+* **Monitor (`monitor_mode.py`):** Live `12V NEMA 17` per-joint current, temperature, and power readouts, `60 s` rolling charts, fixed `0–240 W` Total Arm Power charts, Pause/Resume & Clear History controls, backed by a non-blocking RAM ring buffer + background SQLite writer (`3.0 Hz` sampling, `300 s` flush, `30`-day / `1500 MB` retention).
+* **Manual Control (`manual_mode.py`):**
+  * **Manual Jog (`jog_panel.py`):** 6-DOF sliders, `-`/`+` step & Go-To controls, Arm Home, parallel Cartesian `XYZ/Rx` IK jog, and Symmetric Movement mirroring (all obeying the per-arm Jog Speed bar).
+  * **Delta Teleop (`delta_teleop_panel.py`):** Dual-arm Delta-Pen workspace with Arm Speed Response (`%` and `deg/s`), Gripper Close Target %, Start/End Operation timer, and a collapsible **Operation History** drawer saved to `teleop_operations.json`.
+* **Teach & Run Program (`teach_mode.py`, `run_mode.py`):** Two-lane authoring table (Teach) separated cleanly from execution & live step tracking (Run Program).
+* **Analytics & Diagnosis (`analytics_mode.py`, `historical_graphs_panel.py`):**
+  * **Health & Diagnosis:** Per-joint diagnostic cards and exportable event log.
+  * **Historical Graphs:** Non-blocking past-timestamp replay (`Start`/`End` pickers, `1 minute` to `Full Range` windows, `1x–300x` playback speeds, sliding high-res gap-aware SQLite queries) plus an **Operation:** selector to jump directly to any recorded Delta-Pen operation number.
+* **Options (`show_hide_mode.py`):**
+  * **Show & Hide:** Toggle panels, terminals, and layout presets.
+  * **Safety Options:** Toggle **Predictive Guard** and **Expert Mode** with independent nested checkboxes for **Live Slider Drag** (`25 Hz` with collision-boundary clamping), **Skip Danger Zone Confirmation Popups (50–90 mm)**, and **Suppress Blocking Warning Popups**.
 
 ---
 
-## 5. Repository Structure
+## 5. Configuration & Data Paths (XDG Standards)
+* **Configuration:** `~/.config/robotarm/arms.yaml` (auto-created from [`app/config/arms.yaml.template`](app/config/arms.yaml.template)).
+* **Persistent Data:** `~/.local/share/robotarm/`
+  * `points/` & `programs/` — Saved joint waypoints and two-lane JSON programs
+  * `monitoring/history.db` — SQLite live & historical motor telemetry database
+  * `teleop_operations.json` — Recorded Delta-Pen operations (number, start/end timestamps, duration)
+  * `logs/` — Diagnostic exports and runtime logs
+
+---
+
+## 6. Project Structure
 
 ```text
 .
 ├── app/
+│   ├── main.py                              # Application entry point (--fake, --port-a, --port-b)
+│   ├── requirements.txt                     # Pinned Python dependencies
 │   ├── config/
-│   │   ├── arms.yaml.template       # Default YAML config & history recording settings
-│   │   └── robot.urdf -> ../../ros2_ws/src/arm_description/urdf/robot.urdf
-│   ├── core/                        # BACKEND - Zero Qt imports
-│   │   ├── arm_link.py              # SerialArmLink (hardware) + FakeArmLink (coordinated sim)
-│   │   ├── gate.py                  # Single CommandGate chokepoint & Predictive Guard
-│   │   ├── kinematics.py            # Parallel DLS IK, FK, Jacobian, SLERP/circular planning
-│   │   ├── program.py               # Two-lane program engine & deadlock validator
-│   │   ├── protocol.py              # ASCII serial v2.0 encoder/decoder
-│   │   ├── ros_client.py            # ROS 2 /joint_states + air-gap CollisionCalculator
-│   │   ├── storage.py               # XDG config/data manager
-│   │   └── telemetry.py             # SQLite telemetry history buffer & retention store
-│   ├── main.py                      # Application entry point (--fake, --port-a, --port-b)
-│   ├── requirements.txt             # Pinned Python dependencies
-│   └── ui/                          # FRONTEND - PySide6 widgets & dark theme
-│       ├── main_window.py           # Main shell (E-Stop, health/collision badges, splitter)
-│       ├── theme.py                 # Dark QPalette & anti-artifact scroll-area helpers
-│       ├── modes/                   # monitor, manual, teach, run, program, setup, analytics, show_hide
-│       ├── resources/               # style.qss, Collarms_logo.jpeg, icon.png
-│       └── widgets/                 # jog_panel, twin_view, terminal_panel, point_table, command_table
-├── arduino_firmware/                # Arduino Mega 2560 firmware & protocol parser
-├── packaging/                       # setup_all.sh, install.sh, launch_app.sh, desktop entry
-├── ros2_ws/                         # ROS 2 workspace (arm_description, arm_moveit_config, arm_bringup)
-├── scripts/                         # Virtual PTY Arduino simulator & workspace launchers
-├── run_tests.sh                     # Automated headless pytest runner
-└── tests/                           # Automated test suite (109 headless unit & UI tests)
+│   │   ├── arms.yaml.template               # Default hardware, safety, monitoring & teleop config
+│   │   └── robot.urdf                       # Symlink to ros2_ws dual-arm URDF
+│   ├── core/                                # Headless backend (zero Qt dependencies)
+│   │   ├── arm_link.py                      # SerialArmLink (hardware) & FakeArmLink (coordinated sim)
+│   │   ├── gate.py                          # Single CommandGate chokepoint, Predictive Guard & E-Stop
+│   │   ├── kinematics.py                    # Parallel DLS IK, 4-DOF teleop IK, FK, SLERP/circular planning
+│   │   ├── program.py                       # Two-lane program engine & deadlock validator
+│   │   ├── protocol.py                      # ASCII serial v2.0 & Delta CTRL packet parser/encoder
+│   │   ├── ros_client.py                    # ROS 2 /joint_states & MoveIt 2 CollisionCalculator
+│   │   ├── storage.py                       # XDG config, points, programs & teleop_operations store
+│   │   ├── telemetry.py                     # SQLite history.db buffer, retention & gap-aware queries
+│   │   └── teleop.py                        # DualDeltaTeleopController & operation session tracking
+│   └── ui/                                  # PySide6 dark-themed desktop interface
+│       ├── main_window.py                   # Main shell (E-Stop, badges, clock, splitter, terminals)
+│       ├── theme.py                         # Dark QPalette & scroll-area anti-artifact helpers
+│       ├── dialogs/                         # Calibration, confirmation, deadlock, fault & save/load dialogs
+│       ├── modes/                           # monitor, manual, teach, run, program, setup, analytics, show_hide
+│       ├── resources/                       # style.qss, Collarms_logo.jpeg, icon.png
+│       └── widgets/                         # twin_view, jog_panel, delta_teleop_panel, historical_graphs_panel,
+│                                            # command_table, point_table, terminal_panel, terminal_widget
+├── arduino_firmware/                        # Arduino Mega 2560 firmware (6-axis DDA + AS5600 + Delta inputs)
+│   ├── arm_a/arm_a.ino
+│   ├── arm_b/arm_b.ino
+│   ├── README.md
+│   └── src/                                 # config.h, motion_engine.{h,cpp}, protocol_parser.{h,cpp}, sensor_reader.{h,cpp}
+├── packaging/                               # Ubuntu setup, install, launch & desktop integration scripts
+│   ├── install.sh
+│   ├── launch_app.sh
+│   ├── robotarm.desktop
+│   └── setup_all.sh
+├── ros2_ws/src/                             # ROS 2 + MoveIt 2 dual-arm packages (URDF, STL meshes, collision monitor)
+│   ├── arm_bringup/
+│   ├── arm_collision_monitor/
+│   ├── arm_description/
+│   ├── arm_moveit_config/
+│   └── moveit_configs_utils/
+├── scripts/                                 # Virtual PTY Arduino simulator & ROS 2 launch helpers
+│   ├── arduino_simulator.py
+│   ├── gen_urdf.sh
+│   ├── launch_simulator.sh
+│   ├── launch_workspace.sh
+│   └── robot.urdf.xacro
+├── tests/                                   # Automated headless unit & UI test suite
+├── PROJECT_SPEC_PROMPT.md                   # Core architecture & design specification
+├── pytest.ini
+├── requirements.txt
+└── run_tests.sh                             # Headless pytest runner
 ```
