@@ -79,14 +79,19 @@ def main() -> int:
 
     # 1. Load Configuration
     config = storage.load_config()
+    system_cfg = config.get("system", {})
     serial_cfg = config.get("serial", {})
     safety_cfg = config.get("safety", {})
+    arms_cfg = config.get("arms", {})
     slow_speed_scale = float(safety_cfg.get("slow_speed_scale", 0.3))
+    hb_timeout_ms = int(system_cfg.get("heartbeat_timeout_ms", 150))
+    ocp_ma = system_cfg.get("ocp_ma")
+    ocp_ma_int = int(ocp_ma) if ocp_ma is not None else None
 
     port_a = args.port_a or serial_cfg.get("arm_a", {}).get("port", "/dev/ttyACM0")
     port_b = args.port_b or serial_cfg.get("arm_b", {}).get("port", "/dev/ttyACM1")
-    baud_a = int(serial_cfg.get("arm_a", {}).get("baudrate", 115200))
-    baud_b = int(serial_cfg.get("arm_b", {}).get("baudrate", 115200))
+    baud_a = int(serial_cfg.get("arm_a", {}).get("baudrate", 250000))
+    baud_b = int(serial_cfg.get("arm_b", {}).get("baudrate", 250000))
 
     # 2. Instantiate Hardware Links
     arm_links: dict[str, BaseArmLink] = {}
@@ -97,8 +102,22 @@ def main() -> int:
         arm_links["arm_b"] = FakeArmLink("arm_b")
     else:
         logger.info(f"Connecting to hardware: Arm A -> {port_a}, Arm B -> {port_b}")
-        link_a = SerialArmLink("arm_a", port=port_a, baudrate=baud_a)
-        link_b = SerialArmLink("arm_b", port=port_b, baudrate=baud_b)
+        link_a = SerialArmLink(
+            "arm_a",
+            port=port_a,
+            baudrate=baud_a,
+            arm_cfg=arms_cfg.get("arm_a"),
+            hb_timeout_ms=hb_timeout_ms,
+            ocp_ma=ocp_ma_int,
+        )
+        link_b = SerialArmLink(
+            "arm_b",
+            port=port_b,
+            baudrate=baud_b,
+            arm_cfg=arms_cfg.get("arm_b"),
+            hb_timeout_ms=hb_timeout_ms,
+            ocp_ma=ocp_ma_int,
+        )
 
         # Attempt to connect; if ports don't exist, offer fallback to fake simulation
         connected_a = link_a.connect()

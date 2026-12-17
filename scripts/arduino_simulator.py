@@ -1,28 +1,21 @@
 #!/usr/bin/env python3
-"""Virtual Arduino Mega Serial Simulator for Collarms Dual-Arm System.
+"""Virtual Arduino Mega Serial Simulator for Collarms Dual-Arm System (Protocol 2.1).
 
 Creates two virtual serial devices (using POSIX pseudo-terminals / PTYs)
-emulating the Collarms Arduino Mega 2560 firmware v2.0:
-- Baud rate: 250,000 baud
-- 50 Hz POS telemetry (stepper target steps vs AS5600 12-bit magnetic encoder feedback)
-- 10 Hz ENV telemetry (thermistors and motor currents)
-- MoveJ multi-axis synchronized motion profile (starts/stops together)
-- Safe Mode (MOVE -> ACK -> ACHIEVED) vs Expert Mode (MOVE_Q live streaming)
-- 150 ms settling window with ±0.5° deadband and 3.0° lost-steps detection
-- Heartbeat watchdog (PING -> PONG, halts if watchdog expires)
+emulating the Collarms_Firmware_V1 Arduino Mega 2560 + STM32 PCB v2 firmware:
+- Baud rate: 250,000 baud, CRC-8 (`*XX`) and `#<seq>` command framing
+- 50 Hz POS telemetry (planned angles vs AS5600 12-bit magnetic encoder feedback)
+- 20 Hz ENV telemetry (NTC thermistors and STM32 shunt currents)
+- Coordinated MoveJ motion profile (starts/arrives together, emits OK then DONE)
+- 150 ms deadband settling window with +/-0.5 deg deadband and 3.0 deg lost-steps detection
+- Heartbeat watchdog (PING -> PONG, halts if watchdog expires > 150 ms)
 - Interactive CLI for real-time status and hardware fault injection
-
-Usage:
-    python3 scripts/arduino_simulator.py
-    # In another terminal:
-    .venv/bin/python3 app/main.py --port-a /tmp/ttyACM0 --port-b /tmp/ttyACM1
 """
 
 from __future__ import annotations
 
 import argparse
 import atexit
-import math
 import os
 import pty
 import random
@@ -33,11 +26,16 @@ import termios
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from pathlib import Path
+from typing import Dict, List, Optional
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
-# Joint speed limits (deg/s) matching arms.yaml.template
-DEFAULT_MAX_SPEEDS = [60.0, 60.0, 90.0, 90.0, 120.0, 120.0]
+from app.core.protocol import ALL_JOINTS_MASK, FaultCode, add_crc, crc8  # noqa: E402
+
+DEFAULT_MAX_SPEEDS = [90.0, 75.0, 90.0, 120.0, 120.0, 150.0]
 
 
 @dataclass
@@ -47,43 +45,34 @@ class SimulatedArm:
     master_fd: int
     symlink_path: str
 
-    # State machine: IDLE, MOVING, SETTLING, FAULT
     state: str = "IDLE"
+    fault_code: int = FaultCode.NONE
+    valid_mask: int = ALL_JOINTS_MASK
+    released_mask: int = 0
 
-    # Current joint positions (degrees)
     stepper_angles: List[float] = field(default_factory=lambda: [0.0] * 6)
     target_angles: List[float] = field(default_factory=lambda: [0.0] * 6)
     start_angles: List[float] = field(default_factory=lambda: [0.0] * 6)
 
-    # 12-bit AS5600 Encoder emulation (degrees, quantized to 4096 counts/rev)
-    encoder_offsets: List[float] = field(default_factory=lambda: [0.0] * 6)
     encoder_noise_deg: float = 0.03
-
-    # Environment emulation (thermistors & currents)
     temperatures_c: List[float] = field(default_factory=lambda: [28.0 + random.uniform(-0.5, 0.5) for _ in range(6)])
     currents_ma: List[float] = field(default_factory=lambda: [180.0 + random.uniform(-10.0, 10.0) for _ in range(6)])
 
-    # Trajectory timing
     move_seq: int = 0
     move_start_time: float = 0.0
     move_duration: float = 0.0
-    is_quiet_move: bool = False
     settling_start_time: float = 0.0
+    speed_scale: float = 1.0
+    gripper_pct: int = 0
 
-    # Heartbeat watchdog
     last_ping_time: float = field(default_factory=time.time)
-    watchdog_timeout_s: float = 0.150  # 150 ms timeout
+    watchdog_timeout_s: float = 0.150
+    watchdog_armed: bool = False
 
-    # Fault injection
     injected_fault_joint: Optional[int] = None
-    injected_fault_type: Optional[str] = None  # "lost_steps", "overtemp", "overcurrent"
+    injected_fault_type: Optional[str] = None
     fault_reason: str = ""
 
-    # Telemetry sequence counters
-    pos_seq: int = 0
-    env_seq: int = 0
-
-    # Thread control
     running: bool = True
     rx_buffer: str = ""
     lock: threading.RLock = field(default_factory=threading.RLock)
@@ -108,21 +97,17 @@ class ArduinoSimulator:
         master_fd, slave_fd = pty.openpty()
         slave_name = os.ttyname(slave_fd)
 
-        # Set raw mode on pseudo-terminal to match 250000 baud 8N1 serial
         attrs = termios.tcgetattr(master_fd)
-        attrs[3] = attrs[3] & ~termios.ECHO  # Disable local echo
+        attrs[3] = attrs[3] & ~termios.ECHO
         termios.tcsetattr(master_fd, termios.TCSANOW, attrs)
 
-        # Remove existing symlink or file if present
         if os.path.exists(symlink_path) or os.path.islink(symlink_path):
             try:
                 os.unlink(symlink_path)
             except Exception:
                 pass
 
-        # Set non-blocking mode so simulator threads never block on slow PTY consumption
         os.set_blocking(master_fd, False)
-
         try:
             os.symlink(slave_name, symlink_path)
         except Exception as exc:
@@ -154,17 +139,15 @@ class ArduinoSimulator:
         self.cleanup()
         sys.exit(0)
 
-    def send_line(self, arm: SimulatedArm, line: str) -> None:
-        """Transmit ASCII line to host application."""
-        if not line.endswith("\n"):
-            line += "\n"
+    def send_body(self, arm: SimulatedArm, body: str) -> None:
+        """Append CRC-8 `*XX\\n` and transmit to host."""
+        wire = add_crc(body) + "\n"
         try:
-            os.write(arm.master_fd, line.encode("ascii", errors="replace"))
+            os.write(arm.master_fd, wire.encode("ascii", errors="replace"))
         except (OSError, BlockingIOError):
-            pass  # Host may not have opened port yet or buffer is full
+            pass
 
     def run(self) -> None:
-        """Start simulator threads and interactive console."""
         threads = []
         for arm in self.arms.values():
             t_io = threading.Thread(target=self._arm_io_loop, args=(arm,), daemon=True)
@@ -172,7 +155,7 @@ class ArduinoSimulator:
             t_pos = threading.Thread(target=self._arm_pos_telemetry_loop, args=(arm,), daemon=True)
             t_env = threading.Thread(target=self._arm_env_telemetry_loop, args=(arm,), daemon=True)
             threads.extend([t_io, t_motion, t_pos, t_env])
-            for t in [t_io, t_motion, t_pos, t_env]:
+            for t in (t_io, t_motion, t_pos, t_env):
                 t.start()
 
         self._print_banner()
@@ -180,26 +163,11 @@ class ArduinoSimulator:
 
     def _print_banner(self) -> None:
         print("=" * 66)
-        print("         COLLARMS ARDUINO MEGA SERIAL SIMULATOR (v2.0)         ")
+        print("       COLLARMS ARDUINO MEGA SERIAL SIMULATOR (Protocol 2.1)    ")
         print("=" * 66)
         for name, arm in self.arms.items():
             print(f" [{name.upper()}] PTY: {arm.slave_name} -> {arm.symlink_path} (250000 baud)")
         print("=" * 66)
-        print(" App connection flags:")
-        print(f"   .venv/bin/python3 app/main.py --port-a {self.port_a_path} --port-b {self.port_b_path}")
-        print("-" * 66)
-        print(" Interactive Fault Injection & Debug Commands:")
-        print("   f <a|b> <1-6> lost_steps  : Simulate 3.5° lost steps / stall on joint")
-        print("   f <a|b> <1-6> overtemp    : Simulate 85°C thermistor overheating")
-        print("   f <a|b> <1-6> overcurrent : Simulate 2.6A ammeter trip")
-        print("   clear <a|b>               : Clear active faults on arm")
-        print("   status                    : Show live joint angles & temperatures")
-        print("   q                         : Quit simulator")
-        print("=" * 66)
-
-    # --------------------------------------------------------------------------
-    # Serial RX & Command Parser Loop
-    # --------------------------------------------------------------------------
 
     def _arm_io_loop(self, arm: SimulatedArm) -> None:
         while self.running and arm.running:
@@ -210,7 +178,6 @@ class ArduinoSimulator:
                 chunk = os.read(arm.master_fd, 512).decode("ascii", errors="ignore")
                 if not chunk:
                     continue
-
                 arm.rx_buffer += chunk
                 while "\n" in arm.rx_buffer:
                     line, arm.rx_buffer = arm.rx_buffer.split("\n", 1)
@@ -220,155 +187,192 @@ class ArduinoSimulator:
             except Exception:
                 time.sleep(0.01)
 
+    def _send_status(self, arm: SimulatedArm, text: str = "") -> None:
+        suffix = f" {text}" if text else ""
+        self.send_body(
+            arm,
+            f"STATUS {arm.state} {int(arm.fault_code)} {arm.valid_mask} {arm.released_mask}{suffix}",
+        )
+
     def _handle_command(self, arm: SimulatedArm, line: str) -> None:
-        tokens = line.split()
-        if not tokens:
+        star_idx = line.rfind("*")
+        if star_idx <= 0:
+            self.send_body(arm, "ERR 0 20 BAD_CRC")
+            return
+        body, crc_hex = line[:star_idx], line[star_idx + 1:]
+        try:
+            expected_crc = int(crc_hex, 16)
+        except ValueError:
+            self.send_body(arm, "ERR 0 20 BAD_CRC")
+            return
+        if len(crc_hex) != 2 or crc8(body.encode("ascii", errors="replace")) != expected_crc:
+            self.send_body(arm, "ERR 0 20 BAD_CRC")
             return
 
-        verb = tokens[0].upper()
+        tokens = body.split()
+        if not tokens or not tokens[0].startswith("#"):
+            self.send_body(arm, "ERR 0 10 SYNTAX")
+            return
+        try:
+            seq = int(tokens[0][1:])
+        except ValueError:
+            self.send_body(arm, "ERR 0 10 SYNTAX")
+            return
+
+        if len(tokens) < 2:
+            self.send_body(arm, f"ERR {seq} 10 SYNTAX")
+            return
+
+        verb = tokens[1].upper()
+        args = tokens[2:]
 
         with arm.lock:
-            # 1. Heartbeat PING
             if verb == "PING":
-                seq = tokens[1] if len(tokens) > 1 else "0"
+                arm.watchdog_armed = True
                 arm.last_ping_time = time.time()
-                self.send_line(arm, f"PONG {seq}")
+                self.send_body(arm, f"PONG {seq}")
                 return
 
-            # 2. Emergency STOP
             if verb == "STOP":
-                arm.state = "IDLE"
-                # Immediately hold current stepper position
                 arm.target_angles = list(arm.stepper_angles)
-                self.send_line(arm, "STOPPED")
-                return
-
-            # 3. Clear Fault
-            if verb in ("CLEAR_FAULT", "CLEARFAULT"):
-                arm.state = "IDLE"
-                arm.injected_fault_joint = None
-                arm.injected_fault_type = None
-                arm.fault_reason = ""
-                seq = tokens[1] if len(tokens) > 1 else ""
-                self.send_line(arm, f"FAULT_CLEARED {seq}".strip())
-                return
-
-            # 4. Calibration & Zero
-            if verb == "SET_ZERO":
-                seq = tokens[1] if len(tokens) > 1 else "0"
-                joint_idx = int(tokens[2]) if len(tokens) > 2 else 0
-                if joint_idx == 0:
-                    arm.stepper_angles = [0.0] * 6
-                    arm.target_angles = [0.0] * 6
-                    arm.encoder_offsets = [0.0] * 6
-                elif 1 <= joint_idx <= 6:
-                    arm.stepper_angles[joint_idx - 1] = 0.0
-                    arm.target_angles[joint_idx - 1] = 0.0
-                    arm.encoder_offsets[joint_idx - 1] = 0.0
-                self.send_line(arm, f"ZERO_OK {seq}")
-                return
-
-            if verb == "CONFIG":
-                seq = tokens[1] if len(tokens) > 1 else "0"
-                self.send_line(arm, f"CONFIG_OK {seq}")
-                return
-
-            # 5. MoveJ Multi-Axis Motion: MOVE <seq> J1=.. J2=.. V=..
-            #    or MOVE_Q <seq> J1=.. V=.. (Expert mode quiet streaming)
-            if verb in ("MOVE", "MOVE_Q"):
-                is_quiet = (verb == "MOVE_Q")
-                seq = int(tokens[1]) if len(tokens) > 1 and tokens[1].isdigit() else 0
-                speed_pct = 50.0
-
-                # Check if in fault state
-                if arm.state == "FAULT":
-                    self.send_line(arm, f"FAULT {seq} J{arm.injected_fault_joint or 1} {arm.fault_reason or 'Active fault lock'}")
-                    return
-
-                new_targets = list(arm.target_angles)
-                for t in tokens[2:]:
-                    if "=" in t:
-                        k, v = t.split("=", 1)
-                        k = k.upper()
-                        try:
-                            if k.startswith("J") and k[1:].isdigit():
-                                j_idx = int(k[1:]) - 1
-                                if 0 <= j_idx < 6:
-                                    new_targets[j_idx] = float(v)
-                            elif k == "V":
-                                speed_pct = max(1.0, min(100.0, float(v)))
-                        except ValueError:
-                            pass
-
-                # Calculate MoveJ coordinated timing
-                speed_factor = speed_pct / 100.0
-                max_time = 0.05  # minimum move duration
-                for j in range(6):
-                    dist = abs(new_targets[j] - arm.stepper_angles[j])
-                    max_speed = DEFAULT_MAX_SPEEDS[j] * speed_factor
-                    dur = dist / max_speed if max_speed > 0 else 0
-                    if dur > max_time:
-                        max_time = dur
-
-                arm.move_seq = seq
-                arm.is_quiet_move = is_quiet
-                arm.start_angles = list(arm.stepper_angles)
-                arm.target_angles = new_targets
-                arm.move_start_time = time.time()
-                arm.move_duration = max_time
-                arm.state = "MOVING"
-
-                # Immediately ACK move command
-                self.send_line(arm, f"ACK {seq}")
-                return
-
-            # 6. Legacy/Simple Commands
-            if verb == "HOME":
-                arm.start_angles = list(arm.stepper_angles)
-                arm.target_angles = [0.0] * 6
-                arm.move_seq = 0
-                arm.is_quiet_move = False
-                arm.move_start_time = time.time()
-                arm.move_duration = 1.0
-                arm.state = "MOVING"
-                self.send_line(arm, "ACK 0")
-                return
-
-            if verb == "GRIPPER":
-                self.send_line(arm, "OK GRIPPER")
+                if arm.state != "FAULT":
+                    arm.state = "STOPPED"
+                self.send_body(arm, f"OK {seq} STOP")
+                self._send_status(arm)
                 return
 
             if verb == "GET_POS":
+                self.send_body(arm, f"OK {seq} GET_POS")
                 self._send_pos_packet(arm)
                 return
 
             if verb == "GET_STATUS":
-                self.send_line(arm, f"STATUS {arm.state} 0 Ready")
+                self.send_body(arm, f"OK {seq} GET_STATUS")
+                self._send_status(arm, arm.fault_reason)
                 return
 
-    # --------------------------------------------------------------------------
-    # Motion Profile & Trajectory Interpolation Loop (50 Hz)
-    # --------------------------------------------------------------------------
+            if verb == "SET_SPEED" and args:
+                arm.speed_scale = max(0.01, min(1.0, float(args[0])))
+                self.send_body(arm, f"OK {seq} SET_SPEED")
+                return
+
+            if verb == "CLEAR_FAULT":
+                arm.state = "STOPPED"
+                arm.fault_code = FaultCode.NONE
+                arm.injected_fault_joint = None
+                arm.injected_fault_type = None
+                arm.fault_reason = ""
+                self.send_body(arm, f"OK {seq} CLEAR_FAULT")
+                self._send_status(arm)
+                return
+
+            if arm.state == "FAULT":
+                self.send_body(arm, f"ERR {seq} 25 FAULTED")
+                return
+
+            if verb == "CFG":
+                self.send_body(arm, f"OK {seq} CFG")
+                return
+
+            if verb == "CFG_SYS":
+                if args:
+                    arm.watchdog_timeout_s = max(0.1, min(1.0, float(args[0]) / 1000.0))
+                self.send_body(arm, f"OK {seq} CFG_SYS")
+                return
+
+            if verb == "CFG_DONE":
+                arm.state = "IDLE"
+                arm.valid_mask = ALL_JOINTS_MASK
+                self.send_body(arm, f"OK {seq} CFG_DONE")
+                self._send_status(arm)
+                return
+
+            if verb == "MOVE":
+                if len(args) != 7:
+                    self.send_body(arm, f"ERR {seq} 10 SYNTAX expected 7 numbers")
+                    return
+                new_targets = [float(x) for x in args[:6]]
+                lead_speed = max(1.0, float(args[6])) * arm.speed_scale
+                max_delta = max(abs(new_targets[j] - arm.stepper_angles[j]) for j in range(6))
+                dur = max(0.05, max_delta / lead_speed) if max_delta > 0 else 0.05
+
+                arm.move_seq = seq
+                arm.start_angles = list(arm.stepper_angles)
+                arm.target_angles = new_targets
+                arm.move_start_time = time.time()
+                arm.move_duration = dur
+                arm.state = "MOVING"
+                self.send_body(arm, f"OK {seq} MOVE")
+                self._send_status(arm)
+                return
+
+            if verb == "HOME":
+                arm.start_angles = list(arm.stepper_angles)
+                arm.target_angles = [0.0] * 6
+                arm.move_seq = seq
+                arm.move_start_time = time.time()
+                arm.move_duration = 0.5
+                arm.state = "HOMING"
+                self.send_body(arm, f"OK {seq} HOME")
+                self._send_status(arm)
+                return
+
+            if verb == "GRIPPER":
+                if args:
+                    arm.gripper_pct = max(0, min(100, int(args[0])))
+                self.send_body(arm, f"OK {seq} GRIPPER")
+                return
+
+            if verb == "RELEASE":
+                j = int(args[0]) if args else 0
+                if j == 0:
+                    arm.released_mask = ALL_JOINTS_MASK
+                elif j == 2:
+                    arm.released_mask |= 0x02
+                elif 1 <= j <= 6:
+                    arm.released_mask |= 0x3D
+                self.send_body(arm, f"OK {seq} RELEASE")
+                self._send_status(arm)
+                return
+
+            if verb == "ENGAGE":
+                j = int(args[0]) if args else 0
+                if j == 0:
+                    arm.released_mask = 0
+                elif j == 2:
+                    arm.released_mask &= ~0x02
+                elif 1 <= j <= 6:
+                    arm.released_mask &= ~0x3D
+                self.send_body(arm, f"OK {seq} ENGAGE")
+                self._send_status(arm)
+                return
+
+            if verb == "STEP_RAW" and len(args) == 2:
+                j_id = int(args[0])
+                steps = int(args[1])
+                before = arm.stepper_angles[j_id - 1]
+                after = before + steps / 88.8889
+                self.send_body(arm, f"OK {seq} STEP_RAW")
+                self.send_body(arm, f"CAL {j_id} {steps} {before:.2f} {after:.2f}")
+                return
+
+            self.send_body(arm, f"ERR {seq} 12 UNKNOWN_CMD")
 
     def _arm_motion_loop(self, arm: SimulatedArm) -> None:
-        rate_s = 0.02  # 50 Hz
         while self.running and arm.running:
-            time.sleep(rate_s)
+            time.sleep(0.02)
             with arm.lock:
                 now = time.time()
-
-                # Watchdog check: If moving and ping lost for >150ms -> fault
-                if arm.state == "MOVING" and (now - arm.last_ping_time) > arm.watchdog_timeout_s:
+                if arm.watchdog_armed and arm.state != "FAULT" and (now - arm.last_ping_time) > arm.watchdog_timeout_s:
                     arm.state = "FAULT"
-                    arm.fault_reason = "Heartbeat timeout"
-                    self.send_line(arm, f"FAULT {arm.move_seq} J1 Heartbeat watchdog expired (>150ms)")
+                    arm.fault_code = FaultCode.HEARTBEAT_TIMEOUT
+                    arm.fault_reason = "heartbeat timeout"
+                    self._send_status(arm, arm.fault_reason)
                     continue
 
-                if arm.state == "MOVING":
+                if arm.state in ("MOVING", "HOMING"):
                     elapsed = now - arm.move_start_time
                     frac = min(1.0, elapsed / arm.move_duration) if arm.move_duration > 0 else 1.0
-
-                    # Smooth S-curve interpolation: 3*t^2 - 2*t^3
                     smooth_frac = 3 * (frac ** 2) - 2 * (frac ** 3)
                     for j in range(6):
                         arm.stepper_angles[j] = arm.start_angles[j] + (
@@ -381,74 +385,51 @@ class ArduinoSimulator:
                         arm.settling_start_time = now
 
                 elif arm.state == "SETTLING":
-                    # 150 ms settling window
                     if (now - arm.settling_start_time) >= 0.150:
-                        # Check for injected lost-steps fault
                         if arm.injected_fault_type == "lost_steps" and arm.injected_fault_joint:
                             fj = arm.injected_fault_joint
                             arm.state = "FAULT"
-                            arm.fault_reason = f"LOST_STEPS joint {fj} err=3.5deg"
-                            self.send_line(arm, f"FAULT {arm.move_seq} J{fj} LOST_STEPS err=3.5deg")
+                            arm.fault_code = FaultCode.LOST_STEPS
+                            arm.fault_reason = f"lost steps j{fj}"
+                            self._send_status(arm, arm.fault_reason)
                         else:
                             arm.state = "IDLE"
-                            if not arm.is_quiet_move:
-                                self.send_line(arm, f"ACHIEVED {arm.move_seq}")
-
-    # --------------------------------------------------------------------------
-    # 50 Hz Position Telemetry Loop (POS s1..s6 e1..e6)
-    # --------------------------------------------------------------------------
+                            if arm.move_seq > 0:
+                                self.send_body(arm, f"DONE {arm.move_seq}")
+                                arm.move_seq = 0
+                            self._send_status(arm)
 
     def _arm_pos_telemetry_loop(self, arm: SimulatedArm) -> None:
-        rate_s = 0.02  # 50 Hz
         while self.running and arm.running:
-            time.sleep(rate_s)
+            time.sleep(0.02)
             with arm.lock:
                 self._send_pos_packet(arm)
 
     def _send_pos_packet(self, arm: SimulatedArm) -> None:
-        arm.pos_seq = (arm.pos_seq + 1) & 0xFFFF
         stepper_str = " ".join(f"{a:.2f}" for a in arm.stepper_angles)
-
-        # Calculate AS5600 12-bit encoder angles (quantized to 4096 counts = 0.088° per count)
         encoder_angles = []
         for j in range(6):
             base_angle = arm.stepper_angles[j]
-            # If lost steps injected on this joint, shift encoder angle by -3.5°
             if arm.injected_fault_type == "lost_steps" and arm.injected_fault_joint == (j + 1):
                 base_angle -= 3.5
-
-            # Simulate 12-bit quantization + realistic noise (±0.03°)
             noise = random.uniform(-arm.encoder_noise_deg, arm.encoder_noise_deg)
             quantized = round((base_angle + noise) * 4096.0 / 360.0) * (360.0 / 4096.0)
             encoder_angles.append(quantized)
-
         encoder_str = " ".join(f"{a:.2f}" for a in encoder_angles)
-        self.send_line(arm, f"POS {arm.pos_seq} {stepper_str} {encoder_str}")
-
-    # --------------------------------------------------------------------------
-    # 10 Hz Environmental Telemetry Loop (ENV t1..t6 c1..c6)
-    # --------------------------------------------------------------------------
+        self.send_body(arm, f"POS {stepper_str} {encoder_str}")
 
     def _arm_env_telemetry_loop(self, arm: SimulatedArm) -> None:
-        rate_s = 0.10  # 10 Hz
         while self.running and arm.running:
-            time.sleep(rate_s)
+            time.sleep(0.05)
             with arm.lock:
-                arm.env_seq = (arm.env_seq + 1) & 0xFFFF
-
-                # Thermistor heating & cooling model
-                is_active = (arm.state in ("MOVING", "SETTLING"))
+                is_active = arm.state in ("MOVING", "HOMING", "SETTLING")
                 for j in range(6):
                     target_temp = 38.0 if is_active else 28.0
                     if arm.injected_fault_type == "overtemp" and arm.injected_fault_joint == (j + 1):
                         target_temp = 86.5
-
-                    # Gradual temperature convergence
                     arm.temperatures_c[j] += (target_temp - arm.temperatures_c[j]) * 0.05
                     arm.temperatures_c[j] += random.uniform(-0.1, 0.1)
 
-                # Ammeter current draw model
-                for j in range(6):
                     if arm.injected_fault_type == "overcurrent" and arm.injected_fault_joint == (j + 1):
                         arm.currents_ma[j] = 2650.0 + random.uniform(-20, 20)
                     elif is_active:
@@ -458,11 +439,7 @@ class ArduinoSimulator:
 
                 temp_str = " ".join(f"{t:.1f}" for t in arm.temperatures_c)
                 curr_str = " ".join(f"{c:.0f}" for c in arm.currents_ma)
-                self.send_line(arm, f"ENV {arm.env_seq} {temp_str} {curr_str}")
-
-    # --------------------------------------------------------------------------
-    # Interactive CLI for Debugging & Fault Injection
-    # --------------------------------------------------------------------------
+                self.send_body(arm, f"ENV {temp_str} {curr_str}")
 
     def _interactive_cli(self) -> None:
         while self.running:
@@ -470,62 +447,32 @@ class ArduinoSimulator:
                 line = input("sim> ").strip()
                 if not line:
                     continue
-
                 tokens = line.split()
                 cmd = tokens[0].lower()
-
                 if cmd in ("q", "quit", "exit"):
-                    print("Exiting simulator...")
                     self.cleanup()
                     break
-
                 elif cmd == "status":
                     for name, arm in self.arms.items():
                         with arm.lock:
-                            angles_str = ", ".join(f"{a:.1f}°" for a in arm.stepper_angles)
-                            temps_str = ", ".join(f"{t:.1f}°C" for t in arm.temperatures_c)
-                            print(f"[{name.upper()}] State: {arm.state} | Angles: [{angles_str}] | Temps: [{temps_str}]")
-
-                elif cmd in ("f", "fault"):
-                    if len(tokens) < 4:
-                        print("Usage: fault <a|b> <joint 1-6> <lost_steps|overtemp|overcurrent>")
-                        continue
+                            angles_str = ", ".join(f"{a:.1f} deg" for a in arm.stepper_angles)
+                            print(f"[{name.upper()}] State: {arm.state} | Angles: [{angles_str}]")
+                elif cmd in ("f", "fault") and len(tokens) >= 4:
                     arm_key = f"arm_{tokens[1].lower().replace('arm_', '')}"
                     joint_num = int(tokens[2])
                     fault_kind = tokens[3].lower()
-
                     if arm_key in self.arms and 1 <= joint_num <= 6:
-                        arm = self.arms[arm_key]
-                        with arm.lock:
-                            arm.injected_fault_joint = joint_num
-                            arm.injected_fault_type = fault_kind
-                            print(f"[SIMULATOR] Injected {fault_kind} on {arm_key.upper()} Joint {joint_num}.")
-                    else:
-                        print(f"Invalid arm or joint index.")
-
+                        with self.arms[arm_key].lock:
+                            self.arms[arm_key].injected_fault_joint = joint_num
+                            self.arms[arm_key].injected_fault_type = fault_kind
                 elif cmd == "clear":
-                    arm_key = f"arm_{tokens[1].lower().replace('arm_', '')}" if len(tokens) > 1 else None
-                    for name, arm in self.arms.items():
-                        if arm_key is None or name == arm_key:
-                            with arm.lock:
-                                arm.injected_fault_joint = None
-                                arm.injected_fault_type = None
-                                arm.state = "IDLE"
-                                print(f"[SIMULATOR] Cleared faults on {name.upper()}.")
-
-                elif cmd == "help":
-                    print("Commands:")
-                    print("  status                               - Show live positions & status")
-                    print("  fault <a|b> <1-6> lost_steps         - Simulate 3.5° encoder slip")
-                    print("  fault <a|b> <1-6> overtemp           - Simulate 86.5°C overtemperature")
-                    print("  fault <a|b> <1-6> overcurrent        - Simulate 2.6A overcurrent trip")
-                    print("  clear [a|b]                          - Clear faults")
-                    print("  q                                    - Quit simulator")
-                else:
-                    print(f"Unknown command: '{cmd}'. Type 'help' for available commands.")
-
+                    for arm in self.arms.values():
+                        with arm.lock:
+                            arm.injected_fault_joint = None
+                            arm.injected_fault_type = None
+                            arm.fault_code = FaultCode.NONE
+                            arm.state = "IDLE"
             except (EOFError, KeyboardInterrupt):
-                print("\nExiting simulator...")
                 self.cleanup()
                 break
             except Exception as exc:
@@ -537,7 +484,6 @@ def main() -> None:
     parser.add_argument("--port-a", default="/tmp/ttyACM0", help="Virtual serial symlink for Arm A")
     parser.add_argument("--port-b", default="/tmp/ttyACM1", help="Virtual serial symlink for Arm B")
     args = parser.parse_args()
-
     sim = ArduinoSimulator(port_a=args.port_a, port_b=args.port_b)
     sim.run()
 

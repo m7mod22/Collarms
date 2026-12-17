@@ -4,8 +4,8 @@
 > **For any AI assistant opening this project:** Read the **Priority Index** below first. Strictly follow `P1` rules, respect `P2` architecture/workflow/preferences/mistakes, and use `P3` for current state. Consult the **Turn-by-Turn Log** for full context. After every meaningful input or successful output, append the next Turn (summarize code by what it is meant to do and its architecture—never dump raw source code) and update the Priority Index.
 
 - **Project:** Collarms Project
-- **Last Updated:** 2026-12-16T01:19:39+02:00
-- **Total Turns:** 147
+- **Last Updated:** 2026-12-17T05:07:33+02:00
+- **Total Turns:** 148
 
 ---
 
@@ -23,7 +23,6 @@
 - `[Turn 27]` Points and Actions are both Commands queued consecutively (`Command 1`, `Command 2`, ...) in a single two-lane (Arm A / Arm B) table.
 - `[Turn 30]` Run automated verification tests before reporting completion, and wait for user testing before committing to GitHub.
 - `[Turn 46]` [supersedes: Turn 45] Never embed RViz2 via X11 `XReparentWindow` (causes blank window/deadlock on Ubuntu); always use the native in-app 3D Digital Twin viewport (`Path A`) with optional external RViz2.
-- `[Turn 50]` Do NOT use a TCA9548A I2C multiplexer; firmware uses direct software I2C bit-banging (shared Pin 28 SCL + per-encoder SDA pins).
 - `[Turn 53]` UI joint sliders and angle readouts must strictly reflect actual encoder feedback from ANY motion source (homing, manual jog, program run, terminal).
 - `[Turn 54]` All Manual Jog actions (sliders, Expert drag, Cartesian jog, homing) must obey the per-arm Jog Speed bar (safe default 25%) — never instant 80%+ speed.
 - `[Turn 60]` Monitor graphs must have fixed, non-auto-zooming axes configurable in `arms.yaml`, with 60s rolling live window and persistent historical database queries.
@@ -42,6 +41,7 @@
 - `[Turn 121]` Project contains zero hardcoded /home/mahmod paths in source/packaging scripts and clones directly from https://github.com/m7mod22/Collarms.git.
 - `[Turn 124]` All 12 movement command paths pass through CommandGate.check_move_viability() before dispatching to hardware/simulator.
 - `[Turn 138]` Delta Teleop UI must never actuate joint/gripper motion or manual origin resets from GUI buttons; only Start/End Operation, Arm Speed Response, Gripper Close Target %, and Enable Teleop are configured in the UI while teleop motion, gripper open/close, and active re-zeroing come strictly from the physical Delta controllers.
+- `[Turn 148]` [supersedes: Turn 50] **PCB v2 Hardware Truth (`arm_controller_24v` v2):** Firmware uses hardware `TCA9548A` (`0x70`) I2C mux on Mega `D20/D21` (+ opt. `D44` reset) for 6x `AS5600` (`0x36`), 5x `DRV8825` (`D34` shared `~EN`) + external `TB6600` Joint 2 (`D23/D29/D39`), `A0..A5` 100k NTCs, `A8..A13` + `D47..D49` Delta-Pen (no Yaw), `D45` buzzer, `D46` `MG996R` (`Timer5 OC5A`), and `STM32F103C8T6` `Serial1` (`D18/D19`) + `D2 OC_ALERT`.
 
 ### Priority 2 — Architecture, Workflow, Preferences & Mistakes
 - `[Turn 1]` **Architecture:** Dual 6-DOF stepper-driven robotic arms on Ubuntu using proportional correction with deadband (not full PID) and AS5600 magnetic encoders.
@@ -123,6 +123,7 @@
 - `[Turn 143]` HistoricalGraphsPanel uses gap-aware TelemetryManager.query_arm_points() with bucket_s >= 1.0 s and sliding high-res chunk caching plus +-1 boundary slicing so 1-min and 10-min windows render smooth, edge-to-edge waveforms with zero artificial 0.0 spikes.
 - `[Turn 144]` **Architecture:** HistoricalGraphsPanel integrates with persisted TeleopOperationRecord entries via load_teleop_operations() (injectable operations_loader) and auto-refreshes in showEvent plus manual refresh button; selecting an operation sets Start/End bounds, switches Window to Full Range with cursor at ended_at, and resets to Custom Range on manual date edits.
 - `[Turn 144]` **Layout Constraint Preserved:** Used QComboBox.AdjustToMinimumContentsLengthWithIcon and a dedicated compact control row + wrapped lbl_op_info so long operation timestamps never widen the left mode-tabs area.
+- `[Turn 148]` **Unified Protocol 2.1 Sync:** Updated `app/core/protocol.py`, `app/core/arm_link.py`, `scripts/arduino_simulator.py`, `app/config/arms.yaml.template` (`24.0V`, J6 `[-175, 175]`, `max_accel_deg_s2`, `ocp_ma`), `app/main.py` (`250000` baud), and `arduino_firmware/` to speak CRC-8 `*XX` + `#seq` with `READY -> CFG* -> CFG_DONE` handshake while keeping `MoveJointsCommand(targets_dict/speed_pct/quiet)` and `DoneResponse -> AchievedResponse` app compatibility.
 
 ### Priority 3 — Verified Outcomes & Current State
 - `[Turn 2]` **Completed:** Created empty repository directory tree (`app/`, `ros2_ws/`, `arduino_firmware/`, `tests/`, `packaging/`) and initialized git.
@@ -205,6 +206,7 @@
 - `[Turn 145]` **Blocked on GitHub Push:** git push origin main failed with authentication error (Invalid username or token / gh auth status shows HTTP 401: Bad credentials for m7mod22 in keyring, and SSH Permission denied (publickey)). User needs to run gh auth login -h github.com and git push origin main.
 - `[Turn 146]` **Updated README.md:** Documented the full Collarms architecture, safety zones, Delta-Pen teleoperation, Historical Graphs replay + operation jump, XDG paths, and a clean project-only directory tree excluding build artifacts, caches, and conversation history files.
 - `[Turn 147]` **Updated README.md (Detailed + Approachable):** Added 7 core Key Concepts, air-gap safety zone table, hardware/firmware/protocol deep dive, mode-by-mode UI guide, XDG storage paths, and clean project-only structure tree.
+- `[Turn 148]` **Pending Verification:** Staged updates on branch `feat/pcb-v2-protocol-2.1` for PR review; `test_protocol.py` and AVR Mega compile/link verified on Windows, while full `./run_tests.sh` (PySide6/numpy/pytest) remains to be executed on Ubuntu before merging.
 
 ---
 
@@ -2905,3 +2907,15 @@ Expanded README.md with a dedicated Section 1 (Key Concepts) explaining Brain/Mu
 
 **Priority Points:**
 - `[P3]` **Updated README.md (Detailed + Approachable):** Added 7 core Key Concepts, air-gap safety zone table, hardware/firmware/protocol deep dive, mode-by-mode UI guide, XDG storage paths, and clean project-only structure tree.
+
+### Turn 148 — 2026-12-17 05:07
+**User Input:**
+Sync Collarms repository with arm_controller_24v PCB v2 and Collarms_Firmware_V1 (Unified Protocol 2.1)
+
+**AI Output:**
+Replaced arduino_firmware/ with Collarms_Firmware_V1 (mega_arm + stm32_current_monitor), upgraded protocol.py, arm_link.py, gate.py, monitor_mode.py, app/main.py, arms.yaml.template, scripts/arduino_simulator.py, tests, and README.md to Unified Protocol 2.1 and PCB v2 specifications on branch feat/pcb-v2-protocol-2.1.
+
+**Priority Points:**
+- `[P1]` [supersedes: Turn 50] **PCB v2 Hardware Truth (`arm_controller_24v` v2):** Firmware uses hardware `TCA9548A` (`0x70`) I2C mux on Mega `D20/D21` (+ opt. `D44` reset) for 6x `AS5600` (`0x36`), 5x `DRV8825` (`D34` shared `~EN`) + external `TB6600` Joint 2 (`D23/D29/D39`), `A0..A5` 100k NTCs, `A8..A13` + `D47..D49` Delta-Pen (no Yaw), `D45` buzzer, `D46` `MG996R` (`Timer5 OC5A`), and `STM32F103C8T6` `Serial1` (`D18/D19`) + `D2 OC_ALERT`.
+- `[P2]` **Unified Protocol 2.1 Sync:** Updated `app/core/protocol.py`, `app/core/arm_link.py`, `scripts/arduino_simulator.py`, `app/config/arms.yaml.template` (`24.0V`, J6 `[-175, 175]`, `max_accel_deg_s2`, `ocp_ma`), `app/main.py` (`250000` baud), and `arduino_firmware/` to speak CRC-8 `*XX` + `#seq` with `READY -> CFG* -> CFG_DONE` handshake while keeping `MoveJointsCommand(targets_dict/speed_pct/quiet)` and `DoneResponse -> AchievedResponse` app compatibility.
+- `[P3]` **Pending Verification:** Staged updates on branch `feat/pcb-v2-protocol-2.1` for PR review; `test_protocol.py` and AVR Mega compile/link verified on Windows, while full `./run_tests.sh` (PySide6/numpy/pytest) remains to be executed on Ubuntu before merging.
