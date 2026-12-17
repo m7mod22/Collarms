@@ -661,8 +661,8 @@ class MonitorMode(QWidget):
 
             for i in range(min(6, len(currents))):
                 joint_id = i + 1
-                c_ma = float(currents[i])
-                t_c = float(temps[i]) if i < len(temps) else 25.0
+                c_ma = float(currents[i]) if currents[i] is not None else 0.0
+                t_c = float(temps[i]) if (i < len(temps) and temps[i] is not None) else 25.0
                 curr_a = c_ma / 1000.0
                 pwr_w = curr_a * self.voltage_v
                 pwr_sum += pwr_w
@@ -686,9 +686,14 @@ class MonitorMode(QWidget):
             self._history[arm_name]["total_power"].append((now, pwr_sum))
 
         elif isinstance(response, PositionResponse):
-            angles = response.encoder_angles_deg or response.stepper_angles_deg
+            angles = [
+                float(response.encoder_angles_deg[i])
+                if (i < len(response.encoder_angles_deg) and response.encoder_angles_deg[i] is not None)
+                else float(response.stepper_angles_deg[i])
+                for i in range(min(6, len(response.stepper_angles_deg)))
+            ]
             if angles:
-                self.current_angles[arm_name] = list(angles[:6])
+                self.current_angles[arm_name] = angles
 
     @Slot()
     def _refresh_live_data(self) -> None:

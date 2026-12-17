@@ -275,12 +275,20 @@ class CommandGate:
                     arm_name=arm_name,
                 )
             elif isinstance(resp, PositionResponse):
-                enc_vals = resp.encoder_angles_deg if resp.encoder_angles_deg else resp.stepper_angles_deg
+                enc_vals = []
+                for idx in range(min(6, len(resp.stepper_angles_deg))):
+                    ev = resp.encoder_angles_deg[idx] if idx < len(resp.encoder_angles_deg) else None
+                    enc_vals.append(float(ev) if ev is not None else float(resp.stepper_angles_deg[idx]))
                 if enc_vals:
                     with self._lock:
                         if not self._arm_moving.get(arm_name, False):
                             self._commanded_targets[arm_name] = list(enc_vals[:6])
-                enc_str = " ".join(f"{a:.1f}" for a in enc_vals)
+                enc_str = " ".join(
+                    f"{resp.encoder_angles_deg[i]:.1f}"
+                    if (i < len(resp.encoder_angles_deg) and resp.encoder_angles_deg[i] is not None)
+                    else "x"
+                    for i in range(6)
+                )
                 self.router.route(
                     StreamChannel.ENCODER,
                     "[ENC]",
@@ -288,8 +296,8 @@ class CommandGate:
                     arm_name=arm_name,
                 )
             elif isinstance(resp, EnvironmentResponse):
-                temp_str = " ".join(f"{t:.1f}C" for t in resp.temperatures_c)
-                curr_str = " ".join(f"{int(c)}mA" for c in resp.currents_ma)
+                temp_str = " ".join(f"{t:.1f}C" if t is not None else "x" for t in resp.temperatures_c)
+                curr_str = " ".join(f"{int(c)}mA" if c is not None else "x" for c in resp.currents_ma)
                 self.router.route(
                     StreamChannel.TEMPERATURE_POWER,
                     "[TEMP]",

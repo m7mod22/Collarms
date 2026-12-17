@@ -87,17 +87,18 @@ collarms --port-a /dev/ttyACM0 --port-b /dev/ttyACM1
 ## 4. Technical Architecture Deep Dive
 
 ### Hardware, Firmware & Serial Protocol (`arduino_firmware/`, `app/core/protocol.py`)
-* **Proportional Deadband Control:** Stepper motion uses proportional encoder feedback correction with deadband (not full PID) across 6 joints driven by `DRV8825` drivers and 12-bit `AS5600` magnetic encoders (`4096` counts/rev mapped per joint gear/pulley ratio, zeroed on homing).
-* **Direct Bit-Banged I2C:** Encoders connect directly via software I2C (shared Pin `28` SCL + per-encoder SDA pins—no `TCA9548A` multiplexer).
-* **Sensors & Delta-Pen Wiring:**
-  * `A0–A5`: Motor driver/motor thermistors.
-  * `STM32 UART`: Offloads 6-channel motor current sensing (`#define ENABLE_ONBOARD_ANALOG_CURRENT 0`).
-  * `A6–A11` + Digital Pins `46–48` (`INPUT_PULLUP`): Freed analog pins read the 3 Delta encoders, Pitch, Roll, and Scale Pot; digital pins read **Clutch**, **Gripper**, and **Start/End Operation** buttons, streamed as `CTRL` packets.
-* **Dead-Man Watchdog:** The PC sends `PING <seq>` every `50 ms`; if firmware misses heartbeats for `> 150 ms`, it halts all axes independently.
+* **PCB v2 (`arm_controller_24v`) Driver Architecture:** Joints 1, 3, 4, 5, 6 (NEMA 17) run on 5× socketed `DRV8825` drivers (`STEP` `D22,D24..D27`, `DIR` `D28,D30..D33`, `~FAULT` `D38,D40..D43`, shared `~EN` `D34`, shared `M0..M2` `D35..D37`), while Joint 2 (high-torque NEMA 23) runs via an external opto-isolated `TB6600` (`PUL+` `D23`, `DIR+` `D29`, `ENA+` `D39`).
+* **Multiplexed 400 kHz I²C Encoders:** Six 12-bit `AS5600` magnetic encoders (`0x36`) connect through a `TCA9548A` I²C multiplexer (`0x70`) on hardware `D20 (SDA) / D21 (SCL)` with `D44` hardware reset recovery (`Wire.setWireTimeout`).
+* **Sensors, Actuators & STM32 Co-Processor:**
+  * `A0–A5`: 6× `100 kΩ B3950` motor NTC thermistors (`10 kΩ 1%` pull-ups).
+  * `STM32F103C8T6` (`MOT_RTN` domain): Samples 6× `0.2 Ω 5 W` low-side current shunts (`PA0..PA5`), streams CRC-8 telemetry over `Serial1` (`115200` baud on `D18/D19`), and triggers hardware `OC_ALERT` (`PB12` → Mega `D2 INT0`).
+  * `A8–A13` + `D47–D49` (`INPUT_PULLUP`): 6 Delta-Pen potentiometers (3 Delta + Pitch + Roll + Scale, no Yaw) and 3 buttons (`D48` Clutch, `D49` Gripper, `D47` Start/End Operation), streamed as `CTRL` packets.
+  * `D45` active buzzer & `D46` `MG996R` gripper servo (isolated `5–6 V` rail, direct `Timer5 OC5A` hardware PWM leaving `Timer1` dedicated to the 10 kHz stepper DDA ISR).
+* **Unified Protocol 2.1 & Dead-Man Watchdog:** `250000` baud USB CDC with `#<seq>` + CRC-8 (`*XX`), `READY` → `CFG*` → `CFG_DONE` handshake, and `50 ms` `PING` heartbeat (`150 ms` timeout halts all axes independently).
 
 ### Kinematics & Predictive Collision Guard (`app/core/kinematics.py`, `app/core/gate.py`)
 * **Parallel IK Compilation:** `ArmKinematics.inverse_kinematics` caches static link/tool matrices, computes single-pass `SO(3)` FK + Jacobian (`_fk_ee_and_jacobian`), and evaluates all candidate seeds in parallel via `ThreadPoolExecutor`, returning the converged branch closest to the current pose.
-* **Coordinated Parallel Motion:** Both `FakeArmLink` (time-synchronized S-curve interpolation) and Arduino firmware (`motion_engine.cpp`) scale axis speeds proportionally so all 6 joints start and reach their targets simultaneously.
+* **Coordinated Parallel Motion:** Both `FakeArmLink` (time-synchronized S-curve interpolation) and Arduino firmware (`mega_arm/src/motion.cpp`) scale axis speeds proportionally so all 6 joints start and reach their targets simultaneously.
 * **Swept & In-Flight Gate Checks:** `CommandGate.check_move_viability` merges partial commands (`targets_dict`) with active in-flight targets, sweeps intermediate waypoints every `~10°`, validates joint limits (`[-180°, 180°]`), checks symmetric follower arms before moving the leader, and evaluates predicted clearance against both the other arm's current pose and active target pose.
 
 ### UI Modes & Digital Twin (`app/ui/`)
@@ -155,11 +156,11 @@ collarms --port-a /dev/ttyACM0 --port-b /dev/ttyACM1
 │       ├── resources/                       # style.qss, Collarms_logo.jpeg, icon.png
 │       └── widgets/                         # twin_view, jog_panel, delta_teleop_panel, historical_graphs_panel,
 │                                            # command_table, point_table, terminal_panel, terminal_widget
-├── arduino_firmware/                        # Arduino Mega 2560 firmware (6-axis DDA + AS5600 + Delta inputs)
-│   ├── arm_a/arm_a.ino
-│   ├── arm_b/arm_b.ino
-│   ├── README.md
-│   └── src/                                 # config.h, motion_engine.{h,cpp}, protocol_parser.{h,cpp}, sensor_reader.{h,cpp}
+├── arduino_firmware/                        # PCB v2 dual-MCU firmware (Mega 2560 + STM32F103C8T6)
+│   ├── mega_arm/                            # mega_arm.ino + src/ (Timer1 DDA, Timer5 PWM, TCA9548A, STM32 link)
+│   ├── stm32_current_monitor/               # Blue Pill 6-channel 0.2R shunt ADC + OC_ALERT + USART1
+│   ├── PROTOCOL_2_1.md
+│   └── README.md
 ├── packaging/                               # Ubuntu setup, install, launch & desktop integration scripts
 │   ├── install.sh
 │   ├── launch_app.sh

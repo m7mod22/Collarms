@@ -83,9 +83,10 @@ def test_monitor_fixed_axes_and_yaml_limits(monitor_setup):
     # Switch to Power
     mode.combo_info_type.setCurrentText("Power")
     view_x, view_y = mode.plots_a[0].getViewBox().viewRange()
-    # Motor power: 3A * 12V = 36W
+    # Motor power: max_current (3A) * configured voltage_v (24V on PCB v2, 12V on legacy configs)
+    expected_motor_w = mode.y_lim_current[1] * mode.voltage_v
     assert abs(view_y[0] - 0.0) < 0.1
-    assert abs(view_y[1] - 36.0) < 0.1
+    assert abs(view_y[1] - expected_motor_w) < 0.1
 
     # Total power plot Y-limit: 240W (always Total Power (W) even in Ampere mode)
     tp_x, tp_y = mode.total_power_plot_a.getViewBox().viewRange()

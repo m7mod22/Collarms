@@ -4,7 +4,8 @@ Architectural Rules:
 - ZERO Qt / PySide6 imports. Pure backend logic.
 - Serial I/O runs on its own background thread, never blocking caller.
 - Provides two implementations:
-    1. SerialArmLink: Communicates over physical USB serial to Arduino Mega.
+    1. SerialArmLink: Communicates over physical USB serial to Arduino Mega using
+       Protocol 2.1 (CRC-8 `*XX`, `#seq`, READY -> CFG* -> CFG_DONE handshake).
     2. FakeArmLink: Full software simulation for headless testing and development
        without hardware attached (triggered via --fake).
 """
@@ -15,21 +16,21 @@ import dataclasses
 import logging
 import queue
 import random
+import re
 import threading
 import time
 from abc import ABC, abstractmethod
-from typing import Callable, List, Optional
+from typing import Any, Callable, List, Mapping, Optional, Set
 
 from app.core.protocol import (
+    ALL_JOINTS_MASK,
     AchievedResponse,
     AckResponse,
     ArmState,
     ClearFaultCommand,
     CommandType,
-    ConfigCommand,
-    ConfigOkResponse,
+    DoneResponse,
     EnvironmentResponse,
-    ErrorResponse,
     FaultCode,
     FaultResponse,
     GetPosCommand,
@@ -38,14 +39,17 @@ from app.core.protocol import (
     HomeCommand,
     JogCommand,
     MoveJointsCommand,
+    ParseError,
     PingCommand,
     PongResponse,
     PositionResponse,
+    ReadyResponse,
     ResponseType,
+    SEQ_MAX,
     SetSpeedCommand,
-    SetZeroCommand,
     StatusResponse,
     StopCommand,
+    build_config_sequence,
     decode_line,
     encode_command,
 )
@@ -53,6 +57,7 @@ from app.core.protocol import (
 logger = logging.getLogger(__name__)
 
 ResponseListener = Callable[[ResponseType], None]
+_JOINT_TOKEN_RE = re.compile(r"\bj([1-6])\b", re.IGNORECASE)
 
 
 class BaseArmLink(ABC):
@@ -65,9 +70,7 @@ class BaseArmLink(ABC):
         self._seq_counter: int = 0
 
     def _next_seq(self) -> int:
-        self._seq_counter = (self._seq_counter + 1) % 100000000
-        if self._seq_counter == 0:
-            self._seq_counter = 1
+        self._seq_counter = (self._seq_counter % SEQ_MAX) + 1
         return self._seq_counter
 
     def add_listener(self, listener: ResponseListener) -> None:
@@ -104,7 +107,7 @@ class BaseArmLink(ABC):
 
 
 # ------------------------------------------------------------------------------
-# SerialArmLink (Physical Hardware Link)
+# SerialArmLink (Physical Hardware Link — Protocol 2.1)
 # ------------------------------------------------------------------------------
 
 class SerialArmLink(BaseArmLink):
@@ -116,18 +119,37 @@ class SerialArmLink(BaseArmLink):
         port: str,
         baudrate: int = 250000,
         timeout_s: float = 0.1,
+        arm_cfg: Optional[Mapping[str, Any]] = None,
+        hb_timeout_ms: int = 150,
+        ocp_ma: Optional[int] = None,
+        require_crc: bool = True,
     ) -> None:
         super().__init__(arm_name)
         self.port = port
         self.baudrate = baudrate
         self.timeout_s = timeout_s
+        self.arm_cfg = arm_cfg
+        self.hb_timeout_ms = hb_timeout_ms
+        self.ocp_ma = ocp_ma
+        self.require_crc = require_crc
+
         self.current_angles: List[float] = [0.0] * 6
+        self.target_angles: List[float] = [0.0] * 6
+        self.state: ArmState = ArmState.BOOT
+        self.fault_code: FaultCode = FaultCode.NONE
+        self.valid_mask: int = 0
+        self.released_mask: int = 0
+        self.parse_error_count: int = 0
 
         self._serial: Optional[Any] = None
         self._tx_queue: queue.Queue[str] = queue.Queue(maxsize=100)
         self._running = False
         self._io_thread: Optional[threading.Thread] = None
         self._heartbeat_thread: Optional[threading.Thread] = None
+        self._quiet_seqs: Set[int] = set()
+        self._configured_pushed: bool = False
+        self._last_fault_emitted: FaultCode = FaultCode.NONE
+        self._state_lock = threading.Lock()
 
     def connect(self) -> bool:
         if self._connected:
@@ -142,6 +164,8 @@ class SerialArmLink(BaseArmLink):
             )
             self._connected = True
             self._running = True
+            self._configured_pushed = False
+            self._last_fault_emitted = FaultCode.NONE
 
             self._io_thread = threading.Thread(
                 target=self._io_loop,
@@ -191,17 +215,48 @@ class SerialArmLink(BaseArmLink):
                 pass
             time.sleep(0.05)
 
+    def _push_config_sequence(self) -> None:
+        """Push CFG x6, CFG_SYS, CFG_DONE after receiving READY when arm_cfg is configured."""
+        if not self.arm_cfg:
+            return
+        try:
+            cmds = build_config_sequence(
+                self.arm_cfg,
+                hb_timeout_ms=self.hb_timeout_ms,
+                ocp_ma=self.ocp_ma,
+            )
+            for c in cmds:
+                self.send(c)
+            self._configured_pushed = True
+            logger.info(f"[{self.arm_name}] Pushed Protocol 2.1 configuration sequence ({len(cmds)} commands).")
+        except Exception as exc:
+            logger.error(f"[{self.arm_name}] Failed building config sequence: {exc}")
+
     def send(self, command: CommandType) -> bool:
         if not self._connected:
             return False
 
-        if hasattr(command, "seq") and getattr(command, "seq") is None:
-            try:
-                command = dataclasses.replace(command, seq=self._next_seq())
-            except Exception:
-                pass
+        cmd_seq = getattr(command, "seq", None)
+        line_seq = int(cmd_seq) if cmd_seq is not None else self._next_seq()
+        if not 1 <= line_seq <= SEQ_MAX:
+            line_seq = ((line_seq - 1) % SEQ_MAX) + 1
 
-        wire_str = encode_command(command)
+        if isinstance(command, MoveJointsCommand):
+            with self._state_lock:
+                base = (
+                    list(self.target_angles)
+                    if self.state in (ArmState.MOVING, ArmState.HOMING)
+                    else list(self.current_angles)
+                )
+                resolved = command.resolve(base_angles=base)
+                self.target_angles = list(resolved.joint_angles_deg)
+                if command.quiet:
+                    self._quiet_seqs.add(line_seq)
+                else:
+                    self._quiet_seqs.discard(line_seq)
+                command = resolved
+
+        wire_str = encode_command(command, seq=line_seq)
         try:
             self._tx_queue.put_nowait(wire_str)
             return True
@@ -209,10 +264,59 @@ class SerialArmLink(BaseArmLink):
             logger.warning(f"[{self.arm_name}] TX queue full, dropping command: {wire_str.strip()}")
             return False
 
+    def _handle_incoming(self, response: ResponseType) -> None:
+        """Update cached link state and emit any compatibility notifications."""
+        extra_events: List[ResponseType] = []
+
+        if isinstance(response, ReadyResponse):
+            with self._state_lock:
+                self.state = ArmState.BOOT
+                self._configured_pushed = False
+                self._last_fault_emitted = FaultCode.NONE
+            self._push_config_sequence()
+
+        elif isinstance(response, PositionResponse):
+            with self._state_lock:
+                updated = list(self.current_angles)
+                for i in range(min(6, len(response.stepper_angles_deg))):
+                    enc = (
+                        response.encoder_angles_deg[i]
+                        if i < len(response.encoder_angles_deg)
+                        else None
+                    )
+                    updated[i] = float(enc) if enc is not None else float(response.stepper_angles_deg[i])
+                self.current_angles = updated
+
+        elif isinstance(response, DoneResponse):
+            with self._state_lock:
+                is_quiet = response.seq in self._quiet_seqs
+                self._quiet_seqs.discard(response.seq)
+                self.state = ArmState.IDLE
+            if not is_quiet:
+                extra_events.append(AchievedResponse(seq=response.seq))
+
+        elif isinstance(response, StatusResponse):
+            with self._state_lock:
+                self.state = response.state
+                self.fault_code = response.fault_code
+                self.valid_mask = response.valid_mask
+                self.released_mask = response.released_mask
+                if response.state == ArmState.FAULT and response.fault_code != self._last_fault_emitted:
+                    self._last_fault_emitted = response.fault_code
+                    m = _JOINT_TOKEN_RE.search(response.message or "")
+                    joint = int(m.group(1)) if m else None
+                    reason = f"{response.fault_code.name} {response.message}".strip()
+                    extra_events.append(FaultResponse(seq=0, joint=joint, reason=reason))
+                elif response.state != ArmState.FAULT:
+                    self._last_fault_emitted = FaultCode.NONE
+
+        self._notify(response)
+        for ev in extra_events:
+            self._notify(ev)
+
     def _io_loop(self) -> None:
         """Background thread handling continuous RX and queued TX."""
         while self._running and self._serial and self._serial.is_open:
-            # 1. Handle Transmit
             while not self._tx_queue.empty():
                 try:
                     payload = self._tx_queue.get_nowait()
@@ -222,7 +326,6 @@ class SerialArmLink(BaseArmLink):
                     logger.error(f"[{self.arm_name}] TX write error: {exc}")
                     break
 
-            # 2. Handle Receive: drain waiting lines to prevent buffer lag & telemetry stutter
             try:
                 lines_read = 0
                 while self._running and self._serial and self._serial.is_open:
@@ -234,13 +337,12 @@ class SerialArmLink(BaseArmLink):
                     lines_read += 1
                     line_str = raw_line.decode("ascii", errors="ignore").strip()
                     if line_str:
-                        response = decode_line(line_str)
-                        if response:
-                            if isinstance(response, PositionResponse):
-                                angles = response.encoder_angles_deg or response.stepper_angles_deg
-                                if angles:
-                                    self.current_angles = list(angles)
-                            self._notify(response)
+                        response = decode_line(line_str, require_crc=self.require_crc)
+                        if isinstance(response, ParseError):
+                            self.parse_error_count += 1
+                            logger.warning(f"[{self.arm_name}] ParseError ({response.reason}): {response.line}")
+                        elif response is not None:
+                            self._handle_incoming(response)
                     if lines_read >= 50:
                         break
             except Exception as exc:
@@ -283,19 +385,17 @@ class FakeArmLink(BaseArmLink):
         self._move_max_delta: float = 0.0
         self._move_progress: float = 1.0
 
-        # Realistic NEMA 17 profiles at 12V:
-        # Load differs by kinematic joint (J2/J3 hold gravity torque, J1 swings inertia, J4-J6 wrist/tool)
         is_arm_b = "b" in self.arm_name.lower()
         base_mult = 1.03 if is_arm_b else 1.0
         temp_shift = 0.8 if is_arm_b else 0.0
 
         self._idle_currents = [
-            round(620.0 * base_mult, 1),   # J1: Turntable rotation
-            round(1180.0 * base_mult, 1),  # J2: Shoulder (carries entire arm weight)
-            round(890.0 * base_mult, 1),   # J3: Elbow (carries forearm and tool)
-            round(540.0 * base_mult, 1),   # J4: Wrist 1
-            round(490.0 * base_mult, 1),   # J5: Wrist 2
-            round(410.0 * base_mult, 1),   # J6: Wrist 3 / Flange
+            round(620.0 * base_mult, 1),
+            round(1180.0 * base_mult, 1),
+            round(890.0 * base_mult, 1),
+            round(540.0 * base_mult, 1),
+            round(490.0 * base_mult, 1),
+            round(410.0 * base_mult, 1),
         ][:joint_count]
 
         self._moving_currents = [
@@ -395,23 +495,9 @@ class FakeArmLink(BaseArmLink):
                 )
                 self._move_progress = 1.0 if self._move_max_delta <= 1e-6 else 0.0
 
-                # Zero out jogging
                 self.jog_velocities = [0.0] * self.joint_count
                 self.state = ArmState.MOVING
                 self._notify(AckResponse(command="MOVE", message=f"Seq {self._active_seq}", seq=self._active_seq))
-                return True
-
-            elif isinstance(command, ConfigCommand):
-                self._notify(ConfigOkResponse(seq=command.seq))
-                return True
-
-            elif isinstance(command, SetZeroCommand):
-                self.current_angles = [0.0] * self.joint_count
-                self.target_angles = [0.0] * self.joint_count
-                self._move_start_angles = [0.0] * self.joint_count
-                self._move_max_delta = 0.0
-                self._move_progress = 1.0
-                self._notify(AckResponse(command="SET_ZERO", message=f"Seq {command.seq}", seq=command.seq))
                 return True
 
             elif isinstance(command, JogCommand):
@@ -420,7 +506,7 @@ class FakeArmLink(BaseArmLink):
                     self.jog_velocities[idx] = command.velocity_deg_s
                     any_jog = any(abs(v) > 1e-3 for v in self.jog_velocities)
                     self.state = ArmState.JOGGING if any_jog else ArmState.IDLE
-                    self._notify(AckResponse(command="JOG", message=f"Joint {command.joint_id} jogging", seq=command.seq))
+                    self._notify(AckResponse(command="JOG", message=f"Joint {command.joint_id} jogging", seq=command.seq or 0))
                 return True
 
             elif isinstance(command, StopCommand):
@@ -448,7 +534,7 @@ class FakeArmLink(BaseArmLink):
 
             elif isinstance(command, GripperCommand):
                 self.gripper_position = command.position
-                self._notify(AckResponse(command="GRIPPER", message=f"Gripper at {command.position}%", seq=command.seq))
+                self._notify(AckResponse(command="GRIPPER", message=f"Gripper at {command.position}%", seq=command.seq or 0))
                 return True
 
             elif isinstance(command, SetSpeedCommand):
@@ -467,7 +553,7 @@ class FakeArmLink(BaseArmLink):
             elif isinstance(command, ClearFaultCommand):
                 self.state = ArmState.IDLE
                 self.fault_code = FaultCode.NONE
-                self._notify(AckResponse(command="CLEAR_FAULT", message="Fault cleared", seq=command.seq))
+                self._notify(AckResponse(command="CLEAR_FAULT", message="Fault cleared", seq=command.seq or 0))
                 return True
 
         return True
@@ -488,6 +574,8 @@ class FakeArmLink(BaseArmLink):
                 state=self.state,
                 fault_code=self.fault_code,
                 message=f"State: {self.state.value}",
+                valid_mask=ALL_JOINTS_MASK,
+                released_mask=0,
             )
         )
 
@@ -539,7 +627,6 @@ class FakeArmLink(BaseArmLink):
                     for i in range(self.joint_count):
                         self.current_angles[i] += self.jog_velocities[i] * self.speed_scale * dt
 
-                # Dynamically update current draw and thermal progression per joint
                 for i in range(self.joint_count):
                     is_active = (
                         self.state in (ArmState.MOVING, ArmState.JOGGING, ArmState.HOMING)
@@ -548,18 +635,14 @@ class FakeArmLink(BaseArmLink):
                     target_c = self._moving_currents[i] if is_active else self._idle_currents[i]
                     target_t = self._moving_temps[i] if is_active else self._idle_temps[i]
 
-                    # Current responds instantly with realistic +-3mA sensor noise
                     noise_i = random.uniform(-3.5, 3.5)
                     self.currents_ma[i] = round(max(50.0, target_c + noise_i), 1)
 
-                    # Temperature responds smoothly with thermal inertia and thermodynamic breathing
                     alpha = 0.025 if is_active else 0.005
                     self._raw_temps[i] += alpha * (target_t - self._raw_temps[i])
-                    # Real thermistor ADC / ambient micro-fluctuation noise (+-0.2 C)
                     noise_t = random.uniform(-0.22, 0.22)
                     self.temperatures_c[i] = round(self._raw_temps[i] + noise_t, 1)
 
-                # Periodic telemetry output (at 10 Hz)
                 telemetry_counter += 1
                 if telemetry_counter >= 5:
                     telemetry_counter = 0
@@ -575,6 +658,8 @@ class FakeArmLink(BaseArmLink):
                             state=self.state,
                             fault_code=self.fault_code,
                             message=f"Simulated {self.arm_name}",
+                            valid_mask=ALL_JOINTS_MASK,
+                            released_mask=0,
                         )
                     )
                     to_notify.append(
@@ -585,7 +670,6 @@ class FakeArmLink(BaseArmLink):
                         )
                     )
 
-            # Emit outside lock so GUI or command threads calling send() never block
             for resp in to_notify:
                 self._notify(resp)
 
