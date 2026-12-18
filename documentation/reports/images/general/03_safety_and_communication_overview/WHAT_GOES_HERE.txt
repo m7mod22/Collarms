@@ -1,0 +1,13 @@
+Drop images for: general/03_safety_and_communication_overview.md (and .doc)
+============================================================
+
+Suggested filenames (any clear image name works if you only have 1-2 photos,
+or use these exact names for instant automatic placement):
+
+1. 03_estop_and_collision_states.png
+   What to capture: Side-by-side or composite screenshot showing the red E-STOP ENGAGED (CLICK TO CLEAR) toolbar state alongside a Danger or Close collision warning badge/popup.
+   Caption: Figure 1 — Operator-visible safety latches: collision STOP automatically engages E-Stop and halts both arms until cleared.
+
+2. 03_usb_and_wiring_overview.jpg
+   What to capture: Photo of the two USB cables linking the Ubuntu laptop to PCB v2 Arm A and Arm B, highlighting the separated 24 V power feed and logic/sensor cables.
+   Caption: Figure 2 — Dual USB CDC links separate PC-side control from isolated 24 V motor power and dual-MCU protection on each arm.

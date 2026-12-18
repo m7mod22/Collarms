@@ -91,19 +91,35 @@ def test_jog_slider_button_sync_and_telemetry(jog_setup):
     assert widget_a.joint_goto_inputs[0].value() == 0.0  # Untouched
 
     # 4. Test Go To Button: Slider and Cur badge update to entered target
-    widget_a.joint_goto_inputs[1].setValue(-35.0)
+    assert widget_a.joint_sliders[0].minimum() == -200
+    assert widget_a.joint_sliders[0].maximum() == 200
+    assert widget_a.joint_sliders[1].minimum() == -170
+    assert widget_a.joint_sliders[1].maximum() == 30
+    assert widget_b.joint_sliders[1].minimum() == -170
+    assert widget_b.joint_sliders[1].maximum() == 30
+    assert widget_a.joint_sliders[2].minimum() == -140
+    assert widget_a.joint_sliders[2].maximum() == 140
+
+    widget_a.joint_goto_inputs[0].setValue(-195.0)
+    widget_a.joint_goto_buttons[0].click()
+    assert widget_a.joint_sliders[0].value() == -195
+    assert widget_a.joint_val_labels[0].text() == "Cur: -195.0°"
+
+    widget_a.joint_goto_inputs[1].setValue(-25.0)
     widget_a.joint_goto_buttons[1].click()
-    assert widget_a.joint_sliders[1].value() == -35
-    assert widget_a.joint_val_labels[1].text() == "Cur: -35.0°"
-    assert widget_a.joint_goto_inputs[1].value() == -35.0
+    assert widget_a.joint_sliders[1].value() == -25
+    assert widget_a.joint_val_labels[1].text() == "Cur: -25.0°"
+    assert widget_a.joint_goto_inputs[1].value() == -25.0
 
     # 5. Test Dedicated Home Arm Button in ArmJogWidget
     assert hasattr(widget_a, "btn_home_arm")
     widget_a.btn_home_arm.click()
     assert widget_a.joint_sliders[0].value() == 0
-    assert widget_a.joint_sliders[1].value() == 0
+    assert widget_a.joint_sliders[1].value() == -170
+    assert widget_a.joint_sliders[2].value() == 140
     assert widget_a.joint_val_labels[0].text() == "Cur: 0.0°"
-    assert widget_a.joint_val_labels[1].text() == "Cur: 0.0°"
+    assert widget_a.joint_val_labels[1].text() == "Cur: -170.0°"
+    assert widget_a.joint_val_labels[2].text() == "Cur: 140.0°"
 
     # 6. Test Overall Arm Jog Speed Modifier
     assert hasattr(widget_a, "slider_speed")
@@ -137,4 +153,40 @@ def test_jog_slider_button_sync_and_telemetry(jog_setup):
     mode.on_telemetry("arm_a", [30.0, 0.0, 0.0, 0.0, 0.0, 0.0])
     assert mode.jog_panel.arm_a_widget.joint_val_labels[0].text() == "Cur: 30.0°"
     assert mode.jog_panel.arm_a_widget.joint_sliders[0].value() == 30
+
+
+def test_direct_jog_gripper_close_pct_and_yaml_persistence(qapp, tmp_path):
+    """Verify Close Gripper button, % spinbox, Open button, and YAML close_target_pct round-trip."""
+    from app.core.storage import StorageManager, get_storage, reset_storage_instance
+    from app.ui.modes.manual_mode import ManualJogMode
+
+    reset_storage_instance(StorageManager(config_dir=tmp_path, data_dir=tmp_path))
+    try:
+        arm_a = FakeArmLink("arm_a")
+        arm_b = FakeArmLink("arm_b")
+        arm_a.connect()
+        arm_b.connect()
+        gate = CommandGate({"arm_a": arm_a, "arm_b": arm_b})
+
+        mode = ManualJogMode(gate=gate, arm_links={"arm_a": arm_a, "arm_b": arm_b})
+        widget_a = mode.jog_panel.arm_a_widget
+
+        assert widget_a.spin_gripper_close_pct.value() == 15
+        widget_a.spin_gripper_close_pct.setValue(24)
+        cfg = get_storage().load_config()
+        assert cfg["arms"]["arm_a"]["gripper"]["close_target_pct"] == 24
+
+        widget_a.btn_close_gripper.click()
+        assert arm_a.gripper_position == 24
+        assert widget_a.lbl_gripper_pos.text() == "24%"
+
+        widget_a.btn_open_gripper.click()
+        assert arm_a.gripper_position == 100
+        assert widget_a.lbl_gripper_pos.text() == "100%"
+
+        # Reload against updated YAML -> picks up edited YAML value
+        mode2 = ManualJogMode(gate=gate, arm_links={"arm_a": arm_a, "arm_b": arm_b})
+        assert mode2.jog_panel.arm_a_widget.spin_gripper_close_pct.value() == 24
+    finally:
+        reset_storage_instance(None)
 

@@ -35,14 +35,16 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QSlider,
+    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
 
 from app.core.arm_link import BaseArmLink
 from app.core.gate import CommandGate
-from app.core.kinematics import ArmKinematicParams, ArmKinematics, cartesian_jog
-from app.core.protocol import ArmState, MoveJointsCommand
+from app.core.kinematics import ArmKinematicParams, ArmKinematics, cartesian_jog, default_ready_angles
+from app.core.protocol import ArmState, GripperCommand, MoveJointsCommand
+from app.core.storage import get_storage
 
 logger = logging.getLogger(__name__)
 
@@ -107,7 +109,7 @@ class ArmJogWidget(QWidget):
         mode_row.addStretch()
 
         self.btn_home_arm = QPushButton(f"🏠 Home {self.arm_name.upper()}")
-        self.btn_home_arm.setToolTip(f"Move all joints of {self.arm_name.upper()} to 0.0°")
+        self.btn_home_arm.setToolTip(f"Move all joints of {self.arm_name.upper()} to folded home posture")
         self.btn_home_arm.setStyleSheet("""
             QPushButton {
                 background-color: #2b6cb0;
@@ -256,7 +258,8 @@ class ArmJogWidget(QWidget):
             self.joint_val_labels.append(val_lbl)
             header_row.addWidget(val_lbl)
 
-            lbl_limits = QLabel("[-180°, +180°]")
+            lo_deg, hi_deg = self.gate.get_joint_limits(self.arm_name)[i - 1]
+            lbl_limits = QLabel(f"[{int(round(lo_deg))}°, {int(round(hi_deg)):+d}°]")
             lbl_limits.setStyleSheet("color: #4a5568; font-size: 10px; margin-left: 2px;")
             header_row.addWidget(lbl_limits)
 
@@ -264,7 +267,7 @@ class ArmJogWidget(QWidget):
 
             # Row 2: Full-Width Slider
             slider = QSlider(Qt.Horizontal)
-            slider.setRange(-180, 180)
+            slider.setRange(int(round(lo_deg)), int(round(hi_deg)))
             slider.setValue(0)
             slider.setStyleSheet("""
                 QSlider {
@@ -392,7 +395,8 @@ class ArmJogWidget(QWidget):
             ctrl_row.addWidget(lbl_target)
 
             goto_input = QDoubleSpinBox()
-            goto_input.setRange(-180.0, 180.0)
+            lo_deg, hi_deg = self.gate.get_joint_limits(self.arm_name)[i - 1]
+            goto_input.setRange(lo_deg, hi_deg)
             goto_input.setValue(0.0)
             goto_input.setSuffix("°")
             goto_input.setFixedWidth(68)
@@ -566,7 +570,67 @@ class ArmJogWidget(QWidget):
         layout_cart.addLayout(mod_row)
         layout.addWidget(grp_cartesian)
 
-        # 3. Control Types (Collaboration) Group
+        # 3. Gripper Control Group
+        grp_gripper = QGroupBox(f"{self.arm_name.upper()} — Gripper Control")
+        layout_grip = QHBoxLayout(grp_gripper)
+        layout_grip.setContentsMargins(8, 12, 8, 8)
+        layout_grip.setSpacing(8)
+
+        self.btn_close_gripper = QPushButton("Close Gripper")
+        self.btn_close_gripper.setToolTip("Close gripper to the configured YAML closing percentage")
+        self.btn_close_gripper.setMinimumHeight(26)
+        self.btn_close_gripper.setStyleSheet("""
+            QPushButton {
+                background-color: #2b6cb0;
+                color: #ffffff;
+                border: 1px solid #3182ce;
+                border-radius: 4px;
+                font-size: 11px;
+                font-weight: 700;
+                padding: 3px 10px;
+                outline: none;
+            }
+            QPushButton:hover {
+                background-color: #3182ce;
+                border-color: #63b3ed;
+            }
+            QPushButton:pressed {
+                background-color: #1a365d;
+            }
+        """)
+        self.btn_close_gripper.clicked.connect(self._on_close_gripper_clicked)
+        layout_grip.addWidget(self.btn_close_gripper)
+
+        lbl_grip_pct = QLabel("Close %:")
+        lbl_grip_pct.setStyleSheet("color: #a0aec0; font-size: 11px; font-weight: 600;")
+        layout_grip.addWidget(lbl_grip_pct)
+
+        self.spin_gripper_close_pct = QSpinBox()
+        self.spin_gripper_close_pct.setRange(0, 100)
+        self.spin_gripper_close_pct.setSuffix("%")
+        self.spin_gripper_close_pct.setFixedWidth(68)
+        self.spin_gripper_close_pct.setToolTip("Target gripper position when closing (stored in arms.yaml)")
+        self.spin_gripper_close_pct.setValue(self._load_gripper_close_pct())
+        self.spin_gripper_close_pct.valueChanged.connect(self._on_gripper_close_pct_changed)
+        layout_grip.addWidget(self.spin_gripper_close_pct)
+
+        self.btn_open_gripper = QPushButton("Open (100%)")
+        self.btn_open_gripper.setToolTip("Fully open gripper to 100%")
+        self.btn_open_gripper.setMinimumHeight(26)
+        self.btn_open_gripper.clicked.connect(self._on_open_gripper_clicked)
+        layout_grip.addWidget(self.btn_open_gripper)
+
+        self.lbl_gripper_pos = QLabel("100%")
+        self.lbl_gripper_pos.setStyleSheet(
+            "background-color: #1a202c; color: #68d391; border: 1px solid #2d3748; "
+            "border-radius: 4px; padding: 2px 8px; font-family: monospace; font-weight: 700; font-size: 11px;"
+        )
+        layout_grip.addWidget(self.lbl_gripper_pos)
+        layout_grip.addStretch()
+
+        layout.addWidget(grp_gripper)
+
+        # 4. Control Types (Collaboration) Group
         grp_control = QGroupBox(f"{self.arm_name.upper()} — Collaboration Modes")
         layout_ctrl = QHBoxLayout(grp_control)
 
@@ -603,6 +667,46 @@ class ArmJogWidget(QWidget):
                 return list(active[:6])
         return angles[:6]
 
+    def _load_gripper_close_pct(self) -> int:
+        """Load per-arm gripper close_target_pct from arms.yaml (default 15%)."""
+        try:
+            cfg = get_storage().load_config()
+            grip_cfg = cfg.get("arms", {}).get(self.arm_name, {}).get("gripper", {})
+            if isinstance(grip_cfg, dict) and "close_target_pct" in grip_cfg:
+                return max(0, min(100, int(grip_cfg["close_target_pct"])))
+        except Exception as exc:
+            logger.debug(f"Could not read gripper close_target_pct for {self.arm_name}: {exc}")
+        return 15
+
+    def _on_gripper_close_pct_changed(self, value: int) -> None:
+        """Persist updated close_target_pct to arms.yaml when changed in UI."""
+        pct = max(0, min(100, int(value)))
+        try:
+            storage = get_storage()
+            cfg = storage.load_config()
+            if isinstance(cfg, dict):
+                arms_cfg = cfg.setdefault("arms", {})
+                arm_cfg = arms_cfg.setdefault(self.arm_name, {})
+                grip_cfg = arm_cfg.setdefault("gripper", {})
+                if isinstance(grip_cfg, dict):
+                    grip_cfg["close_target_pct"] = pct
+                    storage.save_config(cfg)
+        except Exception as exc:
+            logger.debug(f"Could not save gripper close_target_pct for {self.arm_name}: {exc}")
+
+    def _dispatch_gripper_position(self, pct: int) -> None:
+        clamped = max(0, min(100, int(pct)))
+        accepted, _ = self.gate.submit_command(self.arm_name, GripperCommand(position=clamped))
+        if accepted and hasattr(self, "lbl_gripper_pos"):
+            self.lbl_gripper_pos.setText(f"{clamped}%")
+
+    def _on_close_gripper_clicked(self) -> None:
+        pct = self.spin_gripper_close_pct.value() if hasattr(self, "spin_gripper_close_pct") else 15
+        self._dispatch_gripper_position(pct)
+
+    def _on_open_gripper_clicked(self) -> None:
+        self._dispatch_gripper_position(100)
+
     def _on_home_arm_clicked(self) -> None:
         """Home all joints of this arm to 0.0° at the chosen arm jog speed."""
         self._active_dragging_joint = None
@@ -613,14 +717,15 @@ class ArmJogWidget(QWidget):
         accepted, _ = self.gate.home_arm(self.arm_name, joint_id=0, speed_pct=speed_val)
         link = self.arm_links.get(self.arm_name)
         if not accepted or (link and not link.is_connected):
-            self.update_telemetry([0.0] * 6)
+            self.update_telemetry(default_ready_angles(self.arm_name))
 
     def _step_joint(self, joint_id: int, direction: int) -> None:
         """Nudge joint by step increment and immediately update slider and Cur badge (Target input box is untouched)."""
         idx = joint_id - 1
         step_deg = self.joint_step_spinboxes[idx].value() * direction
         current_deg = self.current_angles[idx] if hasattr(self, "current_angles") else self._get_current_angles()[idx]
-        target_deg = max(-180.0, min(180.0, current_deg + step_deg))
+        lo_deg, hi_deg = self.gate.get_joint_limits(self.arm_name)[idx]
+        target_deg = max(lo_deg, min(hi_deg, current_deg + step_deg))
 
         prev_angle = current_deg
         angles = self._get_effective_target_angles()

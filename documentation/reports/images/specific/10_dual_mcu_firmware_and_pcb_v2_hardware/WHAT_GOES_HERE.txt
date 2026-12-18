@@ -1,0 +1,13 @@
+Drop images for: specific/10_dual_mcu_firmware_and_pcb_v2_hardware.md (and .doc)
+============================================================
+
+Suggested filenames (any clear image name works if you only have 1-2 photos,
+or use these exact names for instant automatic placement):
+
+1. sub_10_pcb_v2_top.jpg
+   What to capture: Clear top-down photo of the assembled 24 V PCB v2 (arm_controller_24v) carrier board with callouts pointing to the Mega 2560, STM32 Blue Pill, DRV8825 sockets, TB6600 header, JP_5V_MEGA, JP_GND, and J_SERVO_PWR.
+   Caption: Figure 1 — Dual-MCU 24 V PCB v2 carrier board integrating five DRV8825 drivers, external TB6600 control, TCA9548A I2C mux, NTC inputs, and STM32 shunt monitoring.
+
+2. sub_10_encoder_and_motor.jpg
+   What to capture: Close-up photo of one robotic joint showing the stepper motor, belt/pulley reduction, mounted AS5600 magnetic encoder, and thermistor probe.
+   Caption: Figure 2 — Closed-loop joint assembly combining belt reduction, AS5600 magnetic shaft feedback, and NTC thermal monitoring.

@@ -1,37 +1,31 @@
 """Mode 5: Analytics and Diagnosis Mode.
 
-Implements Section 2.3 & 2.5 of UI Specification:
-- 12-Motor visual diagnostic matrix with 4 health levels (PERFECT, GOOD, POOR, FAULTY).
-- System health roll-up card (OPTIMAL, OPERATIONAL, WARNING, CRITICAL) driving the top header notifier.
-- Live thermal, current, position error, torque, and lost-step monitoring.
-- Safety fault and diagnostic event log table with automated self-test and export capabilities.
+Implements:
+- Rebuilt "Health & Diagnosis" sub-tab with 12-motor datasheet + trend cards:
+  - Per-joint Motor Datasheet Health State (PERFECT, GOOD, POOR, FAULTY)
+  - Per-joint Motor Condition Trend (HEALTHIER, STABLE, DEGRADING, EXTREMELY DEGRADING)
+  - Plain-English explanation ("Why") comparing early vs. recent averages
+  - Period selector: 1 Day (1h vs 1h), 1 Week / 1 Month / 3 Months / 6 Months (day vs day)
+  - Compile cadence: startup, every 1 hour, manual "Compile Now", and shutdown
+- "Historical Graphs" sub-tab (`HistoricalGraphsPanel`)
 """
 
 from __future__ import annotations
 
-import json
 import logging
-import time
 from datetime import datetime
-from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, Signal, Slot
 from PySide6.QtWidgets import (
-    QFileDialog,
+    QComboBox,
     QFrame,
-    QGridLayout,
     QGroupBox,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
-    QProgressBar,
     QPushButton,
     QScrollArea,
-    QSplitter,
     QTabWidget,
-    QTableWidget,
-    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -40,26 +34,35 @@ from app.core.arm_link import BaseArmLink
 from app.core.gate import CommandGate
 from app.core.storage import StorageManager
 from app.core.telemetry import (
+    DEFAULT_MOTOR_DATASHEETS,
+    DIAGNOSIS_PERIOD_SPECS,
+    JointDiagnosisReport,
+    MotorConditionTrend,
     MotorHealthStatus,
-    MotorTelemetrySample,
+    SystemDiagnosisReport,
     SystemHealthStatus,
     TelemetryManager,
-    evaluate_motor_health,
-    evaluate_system_health,
 )
 from app.ui.widgets.historical_graphs_panel import HistoricalGraphsPanel
 
 logger = logging.getLogger(__name__)
 
 
-HEALTH_COLORS = {
+HEALTH_COLORS: Dict[MotorHealthStatus, Tuple[str, str, str]] = {
     MotorHealthStatus.PERFECT: ("#1c4532", "#48bb78", "#2f855a"),
     MotorHealthStatus.GOOD: ("#22543d", "#68d391", "#38a169"),
     MotorHealthStatus.POOR: ("#744210", "#ecc94b", "#d69e2e"),
     MotorHealthStatus.FAULTY: ("#742a2a", "#f56565", "#e53e3e"),
 }
 
-SYSTEM_COLORS = {
+TREND_COLORS: Dict[MotorConditionTrend, Tuple[str, str, str]] = {
+    MotorConditionTrend.HEALTHIER: ("#1d4044", "#4fd1c5", "#319795"),
+    MotorConditionTrend.STABLE: ("#2a4365", "#90cdf4", "#3182ce"),
+    MotorConditionTrend.DEGRADING: ("#744210", "#f6ad55", "#dd6b20"),
+    MotorConditionTrend.EXTREMELY_DEGRADING: ("#742a2a", "#fc8181", "#e53e3e"),
+}
+
+SYSTEM_COLORS: Dict[SystemHealthStatus, Tuple[str, str, str]] = {
     SystemHealthStatus.OPTIMAL: ("#1c4532", "#48bb78", "#2f855a"),
     SystemHealthStatus.OPERATIONAL: ("#22543d", "#68d391", "#38a169"),
     SystemHealthStatus.WARNING: ("#744210", "#ecc94b", "#d69e2e"),
@@ -67,162 +70,133 @@ SYSTEM_COLORS = {
 }
 
 
-class JointDiagnosticCard(QFrame):
-    """Visual health card for a single motor joint."""
+class JointDiagnosisCard(QFrame):
+    """Compiled datasheet health state + temporal trend card for a single motor joint."""
 
     def __init__(self, arm_name: str, joint_id: int, parent: Optional[QWidget] = None):
         super().__init__(parent)
         self.arm_name = arm_name
         self.joint_id = joint_id
-        self.setObjectName("diagnosticCard")
+        self.setObjectName("diagnosisCard")
         self.setStyleSheet(
-            "QFrame#diagnosticCard { background-color: #1a202c; border: 1px solid #2d3748; "
-            "border-radius: 6px; padding: 6px; }"
+            "QFrame#diagnosisCard { background-color: #1a202c; border: 1px solid #2d3748; "
+            "border-radius: 6px; padding: 8px; }"
         )
-
-        self.setMinimumWidth(260)
-        self.setMinimumHeight(120)
+        self.setMinimumWidth(280)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(8, 6, 8, 6)
-        layout.setSpacing(4)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(5)
 
-        # Header: Joint title and Health Badge
+        # Row 1: Joint + Datasheet Model + Health State pill
         hdr = QHBoxLayout()
         arm_lbl = "Arm A" if arm_name == "arm_a" else "Arm B"
+        default_model = DEFAULT_MOTOR_DATASHEETS.get(joint_id, DEFAULT_MOTOR_DATASHEETS[1]).model
         self.lbl_title = QLabel(f"{arm_lbl} — Joint {joint_id}")
-        self.lbl_title.setStyleSheet("font-weight: 700; color: #e2e8f0; font-size: 12px;")
+        self.lbl_title.setStyleSheet("font-weight: 800; color: #e2e8f0; font-size: 12px;")
         hdr.addWidget(self.lbl_title)
 
+        self.lbl_model = QLabel(default_model)
+        self.lbl_model.setStyleSheet("color: #94a3b8; font-size: 11px; font-weight: 600;")
+        hdr.addWidget(self.lbl_model)
         hdr.addStretch()
 
         self.lbl_health = QLabel("PERFECT")
+        self.lbl_health.setAlignment(Qt.AlignCenter)
         self.lbl_health.setStyleSheet(
             "background-color: #1c4532; color: #48bb78; border: 1px solid #2f855a; "
-            "border-radius: 4px; padding: 2px 8px; font-weight: 700; font-size: 10px;"
+            "border-radius: 4px; padding: 2px 8px; font-weight: 800; font-size: 10px;"
         )
         hdr.addWidget(self.lbl_health)
         layout.addLayout(hdr)
 
-        # Grid of metrics
-        grid = QGridLayout()
-        grid.setSpacing(4)
-        grid.setHorizontalSpacing(10)
+        # Row 2: Motor Condition Trend under Health State
+        trend_row = QHBoxLayout()
+        lbl_cond_prefix = QLabel("Motor Condition:")
+        lbl_cond_prefix.setStyleSheet("color: #a0aec0; font-size: 11px; font-weight: 600;")
+        trend_row.addWidget(lbl_cond_prefix)
 
-        grid.addWidget(QLabel("Temp:"), 0, 0)
-        self.val_temp = QLabel("30.0 °C")
-        self.val_temp.setStyleSheet("color: #63b3ed; font-weight: 700;")
-        grid.addWidget(self.val_temp, 0, 1)
-
-        grid.addWidget(QLabel("Current:"), 0, 2)
-        self.val_current = QLabel("450 mA")
-        self.val_current.setStyleSheet("color: #63b3ed; font-weight: 700;")
-        grid.addWidget(self.val_current, 0, 3)
-
-        grid.addWidget(QLabel("Error:"), 1, 0)
-        self.val_error = QLabel("0.00°")
-        self.val_error.setStyleSheet("color: #a0aec0;")
-        grid.addWidget(self.val_error, 1, 1)
-
-        grid.addWidget(QLabel("Lost Steps:"), 1, 2)
-        self.val_lost = QLabel("0")
-        self.val_lost.setStyleSheet("color: #a0aec0;")
-        grid.addWidget(self.val_lost, 1, 3)
-
-        grid.addWidget(QLabel("Torque:"), 2, 0)
-        self.val_torque = QLabel("0.20 Nm")
-        self.val_torque.setStyleSheet("color: #a0aec0;")
-        grid.addWidget(self.val_torque, 2, 1)
-
-        grid.addWidget(QLabel("Power:"), 2, 2)
-        self.val_power = QLabel("10.8 W")
-        self.val_power.setStyleSheet("color: #a0aec0;")
-        grid.addWidget(self.val_power, 2, 3)
-
-        layout.addLayout(grid)
-
-        # Temperature thermal progress bar
-        self.bar_temp = QProgressBar()
-        self.bar_temp.setRange(0, 100)
-        self.bar_temp.setValue(30)
-        self.bar_temp.setTextVisible(False)
-        self.bar_temp.setFixedHeight(6)
-        self.bar_temp.setStyleSheet(
-            "QProgressBar { background-color: #2d3748; border-radius: 3px; } "
-            "QProgressBar::chunk { background-color: #48bb78; border-radius: 3px; }"
+        self.lbl_condition = QLabel("STABLE")
+        self.lbl_condition.setAlignment(Qt.AlignCenter)
+        self.lbl_condition.setStyleSheet(
+            "background-color: #2a4365; color: #90cdf4; border: 1px solid #3182ce; "
+            "border-radius: 4px; padding: 2px 8px; font-weight: 800; font-size: 10px;"
         )
-        layout.addWidget(self.bar_temp)
+        trend_row.addWidget(self.lbl_condition)
+        trend_row.addStretch()
+        layout.addLayout(trend_row)
 
-    def update_sample(self, sample: MotorTelemetrySample) -> None:
-        self.val_temp.setText(f"{sample.temperature_c:.1f} °C")
-        self.val_current.setText(f"{abs(sample.current_ma):.0f} mA")
-        self.val_error.setText(f"{sample.error_deg:+.2f}°")
-        self.val_lost.setText(str(sample.lost_steps))
-        self.val_torque.setText(f"{sample.estimated_torque_nm:.2f} Nm")
-        self.val_power.setText(f"{sample.power_w:.1f} W")
+        # Row 3: Plain-English Why
+        self.lbl_why = QLabel("Why: Waiting for compilation...")
+        self.lbl_why.setWordWrap(True)
+        self.lbl_why.setStyleSheet("color: #cbd5e0; font-size: 11px;")
+        layout.addWidget(self.lbl_why)
 
-        # Update health badge
-        status = sample.health_status
-        bg, fg, bd = HEALTH_COLORS.get(status, ("#1c4532", "#48bb78", "#2f855a"))
-        self.lbl_health.setText(status.value)
+        # Row 4: Baseline -> Recent comparison strip
+        self.lbl_metrics = QLabel("Temp: -- | Current: -- | Lost Steps: --")
+        self.lbl_metrics.setStyleSheet("color: #718096; font-size: 10px;")
+        layout.addWidget(self.lbl_metrics)
+
+    def apply_report(self, report: JointDiagnosisReport) -> None:
+        self.lbl_model.setText(report.motor_model)
+
+        self.lbl_health.setText(report.health_state.value)
+        bg, fg, bd = HEALTH_COLORS.get(report.health_state, ("#1c4532", "#48bb78", "#2f855a"))
         self.lbl_health.setStyleSheet(
             f"background-color: {bg}; color: {fg}; border: 1px solid {bd}; "
-            f"border-radius: 4px; padding: 2px 6px; font-weight: 700; font-size: 10px;"
+            f"border-radius: 4px; padding: 2px 8px; font-weight: 800; font-size: 10px;"
         )
 
-        # Update thermal progress bar
-        temp_val = min(100, max(0, int(sample.temperature_c)))
-        self.bar_temp.setValue(temp_val)
-        if temp_val >= 80:
-            chunk_color = "#f56565"
-        elif temp_val >= 65:
-            chunk_color = "#ecc94b"
-        else:
-            chunk_color = "#48bb78"
-        self.bar_temp.setStyleSheet(
-            f"QProgressBar {{ background-color: #2d3748; border-radius: 3px; }} "
-            f"QProgressBar::chunk {{ background-color: {chunk_color}; border-radius: 3px; }}"
+        self.lbl_condition.setText(report.condition_trend.value)
+        t_bg, t_fg, t_bd = TREND_COLORS.get(report.condition_trend, ("#2a4365", "#90cdf4", "#3182ce"))
+        self.lbl_condition.setStyleSheet(
+            f"background-color: {t_bg}; color: {t_fg}; border: 1px solid {t_bd}; "
+            f"border-radius: 4px; padding: 2px 8px; font-weight: 800; font-size: 10px;"
         )
+
+        self.lbl_why.setText(f"Why: {report.why}")
+        if report.sample_count > 0:
+            self.lbl_metrics.setText(
+                f"Temp: {report.baseline_temp_c:.1f} -> {report.recent_temp_c:.1f}°C  |  "
+                f"Current: {report.baseline_current_ma:.0f} -> {report.recent_current_ma:.0f} mA  |  "
+                f"Lost: {report.baseline_lost_steps_hr:.1f} -> {report.recent_lost_steps_hr:.1f}/hr"
+            )
+        else:
+            self.lbl_metrics.setText("No real-operation samples in period (simulation ignored)")
 
 
 class AnalyticsMode(QWidget):
-    """Analytics and Diagnosis Mode page."""
+    """Analytics & Diagnosis workspace: compiled health trends + historical replay."""
+
+    diagnosis_compiled = Signal(object)
+
+    HOURLY_COMPILE_INTERVAL_MS = 3_600_000  # 1 hour
 
     def __init__(
         self,
-        gate: CommandGate,
-        arm_links: Dict[str, BaseArmLink],
+        gate: Optional[CommandGate] = None,
+        arm_links: Optional[Dict[str, BaseArmLink]] = None,
         telemetry_manager: Optional[TelemetryManager] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
         self.gate = gate
-        self.arm_links = arm_links
-        self.telemetry_manager = telemetry_manager
+        self.arm_links = arm_links or {}
+        self._owns_manager = telemetry_manager is None
+        self.telemetry_manager = telemetry_manager if telemetry_manager is not None else TelemetryManager()
         self.storage = StorageManager()
-
-        # Cache of latest 12 motor samples with realistic NEMA 17 profiles at 12V
-        self._samples: Dict[str, List[MotorTelemetrySample]] = {
-            "arm_a": [
-                MotorTelemetrySample(arm="arm_a", joint_id=1, target_deg=0.0, actual_deg=0.0, current_ma=620.0, voltage_v=12.0, temperature_c=36.5),
-                MotorTelemetrySample(arm="arm_a", joint_id=2, target_deg=0.0, actual_deg=0.0, current_ma=620.0, voltage_v=12.0, temperature_c=36.5),
-                MotorTelemetrySample(arm="arm_a", joint_id=3, target_deg=0.0, actual_deg=0.0, current_ma=890.0, voltage_v=12.0, temperature_c=41.0),
-                MotorTelemetrySample(arm="arm_a", joint_id=4, target_deg=0.0, actual_deg=0.0, current_ma=540.0, voltage_v=12.0, temperature_c=33.5),
-                MotorTelemetrySample(arm="arm_a", joint_id=5, target_deg=0.0, actual_deg=0.0, current_ma=490.0, voltage_v=12.0, temperature_c=31.8),
-                MotorTelemetrySample(arm="arm_a", joint_id=6, target_deg=0.0, actual_deg=0.0, current_ma=410.0, voltage_v=12.0, temperature_c=28.5),
-            ],
-            "arm_b": [
-                MotorTelemetrySample(arm="arm_b", joint_id=1, target_deg=0.0, actual_deg=0.0, current_ma=645.0, voltage_v=12.0, temperature_c=37.2),
-                MotorTelemetrySample(arm="arm_b", joint_id=2, target_deg=0.0, actual_deg=0.0, current_ma=645.0, voltage_v=12.0, temperature_c=37.2),
-                MotorTelemetrySample(arm="arm_b", joint_id=3, target_deg=0.0, actual_deg=0.0, current_ma=915.0, voltage_v=12.0, temperature_c=41.8),
-                MotorTelemetrySample(arm="arm_b", joint_id=4, target_deg=0.0, actual_deg=0.0, current_ma=555.0, voltage_v=12.0, temperature_c=34.0),
-                MotorTelemetrySample(arm="arm_b", joint_id=5, target_deg=0.0, actual_deg=0.0, current_ma=505.0, voltage_v=12.0, temperature_c=32.2),
-                MotorTelemetrySample(arm="arm_b", joint_id=6, target_deg=0.0, actual_deg=0.0, current_ma=425.0, voltage_v=12.0, temperature_c=29.0),
-            ],
-        }
+        self.latest_report: Optional[SystemDiagnosisReport] = None
 
         self._build_ui()
-        self._refresh_summary()
+
+        # Compile immediately on startup so toolbar badges, Monitor cards, and Diagnosis agree
+        self.compile_now()
+
+        # Low-overhead 1-hour periodic compilation timer
+        self.hourly_timer = QTimer(self)
+        self.hourly_timer.setInterval(self.HOURLY_COMPILE_INTERVAL_MS)
+        self.hourly_timer.timeout.connect(self.compile_now)
+        self.hourly_timer.start()
 
     def _build_ui(self) -> None:
         root_layout = QVBoxLayout(self)
@@ -240,16 +214,18 @@ class AnalyticsMode(QWidget):
         scroll_content = QWidget()
         scroll_content.setMinimumWidth(850)
         main_layout = QVBoxLayout(scroll_content)
-        main_layout.setContentsMargins(6, 6, 6, 6)
-        main_layout.setSpacing(6)
+        main_layout.setContentsMargins(8, 8, 8, 8)
+        main_layout.setSpacing(8)
 
-        # 1. System Health Roll-Up Header Card
+        # 1. Header Control & Overall Health Summary Card
         card_system = QFrame()
-        card_system.setStyleSheet("background-color: #1a202c; border: 1px solid #2d3748; border-radius: 8px; padding: 8px;")
+        card_system.setStyleSheet(
+            "background-color: #1a202c; border: 1px solid #2d3748; border-radius: 8px; padding: 8px;"
+        )
         l_sys = QHBoxLayout(card_system)
         l_sys.setContentsMargins(8, 6, 8, 6)
+        l_sys.setSpacing(12)
 
-        # Status Badge & Message
         col_badge = QVBoxLayout()
         row_b = QHBoxLayout()
         lbl_prefix = QLabel("Overall System Health:")
@@ -257,7 +233,10 @@ class AnalyticsMode(QWidget):
         row_b.addWidget(lbl_prefix)
 
         self.lbl_sys_status = QLabel("OPTIMAL")
-        self.lbl_sys_status.setStyleSheet("background-color: #1c4532; color: #48bb78; border: 1px solid #2f855a; border-radius: 6px; padding: 4px 10px; font-weight: 800; font-size: 12px;")
+        self.lbl_sys_status.setStyleSheet(
+            "background-color: #1c4532; color: #48bb78; border: 1px solid #2f855a; "
+            "border-radius: 6px; padding: 4px 10px; font-weight: 800; font-size: 12px;"
+        )
         row_b.addWidget(self.lbl_sys_status)
         row_b.addStretch()
         col_badge.addLayout(row_b)
@@ -267,113 +246,72 @@ class AnalyticsMode(QWidget):
         col_badge.addWidget(self.lbl_sys_message)
         l_sys.addLayout(col_badge, stretch=2)
 
-        # Roll-up Statistics Pills
-        col_stats = QHBoxLayout()
-        col_stats.setSpacing(12)
+        # Right side: Period selector + Compile Now + Last Compiled timestamp
+        controls_col = QVBoxLayout()
+        controls_row = QHBoxLayout()
+        controls_row.setSpacing(8)
 
-        self.pill_motors = QLabel("Active Motors: 12/12")
-        self.pill_motors.setStyleSheet("background-color: #2d3748; color: #e2e8f0; padding: 4px 8px; border-radius: 4px; font-weight: 600; font-size: 11px;")
-        col_stats.addWidget(self.pill_motors)
+        lbl_period = QLabel("Analysis Period:")
+        lbl_period.setStyleSheet("color: #cbd5e0; font-weight: 700; font-size: 11px;")
+        controls_row.addWidget(lbl_period)
 
-        self.pill_power = QLabel("Total Power: 129.6 W")
-        self.pill_power.setStyleSheet("background-color: #2d3748; color: #63b3ed; padding: 4px 8px; border-radius: 4px; font-weight: 600; font-size: 11px;")
-        col_stats.addWidget(self.pill_power)
+        self.combo_period = QComboBox()
+        for key, (label, _, _) in DIAGNOSIS_PERIOD_SPECS.items():
+            self.combo_period.addItem(label, userData=key)
+        self.combo_period.currentIndexChanged.connect(self._on_period_changed)
+        controls_row.addWidget(self.combo_period)
 
-        self.pill_temp = QLabel("Max Temp: 30.0 °C")
-        self.pill_temp.setStyleSheet("background-color: #2d3748; color: #68d391; padding: 4px 8px; border-radius: 4px; font-weight: 600; font-size: 11px;")
-        col_stats.addWidget(self.pill_temp)
+        self.btn_compile_now = QPushButton("Compile Now")
+        self.btn_compile_now.setToolTip(
+            "Run motor health & datasheet trend compilation right now (otherwise runs at startup, every 1 hour, and shutdown)"
+        )
+        self.btn_compile_now.setStyleSheet(
+            "QPushButton { background-color: #2b6cb0; color: #ebf8ff; border: 1px solid #3182ce; "
+            "border-radius: 4px; padding: 5px 14px; font-weight: 700; font-size: 11px; } "
+            "QPushButton:hover { background-color: #3182ce; }"
+        )
+        self.btn_compile_now.clicked.connect(self.compile_now)
+        controls_row.addWidget(self.btn_compile_now)
 
-        self.pill_steps = QLabel("Lost Steps: 0")
-        self.pill_steps.setStyleSheet("background-color: #2d3748; color: #a0aec0; padding: 4px 8px; border-radius: 4px; font-weight: 600; font-size: 11px;")
-        col_stats.addWidget(self.pill_steps)
+        controls_col.addLayout(controls_row)
 
-        l_sys.addLayout(col_stats, stretch=3)
+        self.lbl_last_compiled = QLabel("Last Compiled: --")
+        self.lbl_last_compiled.setAlignment(Qt.AlignRight)
+        self.lbl_last_compiled.setStyleSheet("color: #94a3b8; font-size: 11px;")
+        controls_col.addWidget(self.lbl_last_compiled)
+
+        l_sys.addLayout(controls_col, stretch=2)
         main_layout.addWidget(card_system)
 
-        # 2. Main Splitter: Upper Matrix (12 Motors) & Lower Diagnostic Log
-        splitter = QSplitter(Qt.Vertical)
-        main_layout.addWidget(splitter)
-
-        # Upper Container: 12-Motor Diagnostic Matrix inside Scroll Area
-        scroll_area = QScrollArea()
-        scroll_area.setWidgetResizable(True)
-        configure_scroll_area(scroll_area)
-
+        # 2. 12-Joint Diagnosis Matrix (Arm A & Arm B)
         matrix_widget = QWidget()
         matrix_layout = QHBoxLayout(matrix_widget)
         matrix_layout.setContentsMargins(0, 0, 0, 0)
-        matrix_layout.setSpacing(8)
+        matrix_layout.setSpacing(10)
 
-        # Arm A Column
-        grp_a = QGroupBox("Arm A — 6-Joint Diagnostic Matrix")
+        grp_a = QGroupBox("Arm A — 6-Joint Datasheet & Trend Diagnosis")
         layout_cards_a = QVBoxLayout(grp_a)
         layout_cards_a.setSpacing(6)
-        self.cards_a: List[JointDiagnosticCard] = []
+        self.cards_a: List[JointDiagnosisCard] = []
         for i in range(1, 7):
-            card = JointDiagnosticCard("arm_a", i, self)
+            card = JointDiagnosisCard("arm_a", i, self)
             self.cards_a.append(card)
             layout_cards_a.addWidget(card)
+        layout_cards_a.addStretch()
         matrix_layout.addWidget(grp_a)
 
-        # Arm B Column
-        grp_b = QGroupBox("Arm B — 6-Joint Diagnostic Matrix")
+        grp_b = QGroupBox("Arm B — 6-Joint Datasheet & Trend Diagnosis")
         layout_cards_b = QVBoxLayout(grp_b)
         layout_cards_b.setSpacing(6)
-        self.cards_b: List[JointDiagnosticCard] = []
+        self.cards_b: List[JointDiagnosisCard] = []
         for i in range(1, 7):
-            card = JointDiagnosticCard("arm_b", i, self)
+            card = JointDiagnosisCard("arm_b", i, self)
             self.cards_b.append(card)
             layout_cards_b.addWidget(card)
+        layout_cards_b.addStretch()
         matrix_layout.addWidget(grp_b)
 
-        scroll_area.setWidget(matrix_widget)
-        splitter.addWidget(scroll_area)
-
-        # Lower Container: Fault & Diagnostic Event Log
-        lower_widget = QWidget()
-        lower_layout = QVBoxLayout(lower_widget)
-        lower_layout.setContentsMargins(0, 4, 0, 0)
-        lower_layout.setSpacing(4)
-
-        log_hdr = QHBoxLayout()
-        lbl_log_title = QLabel("System Fault & Diagnostic Event Log")
-        lbl_log_title.setStyleSheet("font-weight: 700; color: #63b3ed; font-size: 12px;")
-        log_hdr.addWidget(lbl_log_title)
-
-        log_hdr.addStretch()
-
-        self.btn_self_test = QPushButton("Run Diagnostic Self-Test")
-        self.btn_self_test.setStyleSheet("background-color: #2b6cb0; font-weight: 700; padding: 4px 10px;")
-        self.btn_self_test.clicked.connect(self._run_self_test)
-        log_hdr.addWidget(self.btn_self_test)
-
-        self.btn_clear_log = QPushButton("Clear Log")
-        self.btn_clear_log.clicked.connect(self._clear_log)
-        log_hdr.addWidget(self.btn_clear_log)
-
-        self.btn_export_log = QPushButton("Export Report")
-        self.btn_export_log.clicked.connect(self._export_log)
-        log_hdr.addWidget(self.btn_export_log)
-
-        lower_layout.addLayout(log_hdr)
-
-        # Event Table
-        self.log_table = QTableWidget(0, 6)
-        self.log_table.setHorizontalHeaderLabels([
-            "Timestamp", "Source", "Component", "Severity", "Metric / Trigger", "Description"
-        ])
-        self.log_table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
-        self.log_table.horizontalHeader().setSectionResizeMode(5, QHeaderView.Stretch)
-        self.log_table.setStyleSheet(
-            "QTableWidget { background-color: #1a202c; gridline-color: #2d3748; "
-            "color: #e2e8f0; font-size: 11px; } "
-            "QHeaderView::section { background-color: #2d3748; color: #cbd5e0; font-weight: 700; }"
-        )
-        lower_layout.addWidget(self.log_table)
-
-        splitter.addWidget(lower_widget)
-        splitter.setStretchFactor(0, 3)
-        splitter.setStretchFactor(1, 2)
+        main_layout.addWidget(matrix_widget, stretch=1)
 
         self.scroll_area.setWidget(scroll_content)
         self.sub_tabs.addTab(self.scroll_area, "Health & Diagnosis")
@@ -384,149 +322,57 @@ class AnalyticsMode(QWidget):
         )
         self.sub_tabs.addTab(self.historical_graphs_panel, "Historical Graphs")
 
-        # Seed initial system start log entry
-        self._log_event("SYSTEM", "Core", "INFO", "Online", "Diagnostics engine initialized successfully.")
+    def selected_period_key(self) -> str:
+        data = self.combo_period.currentData()
+        return str(data) if data else "1d"
+
+    @Slot()
+    def _on_period_changed(self) -> None:
+        self.compile_now()
+
+    @Slot()
+    def compile_now(self) -> SystemDiagnosisReport:
+        """Compile all 12 joints against datasheet limits and historical period averages."""
+        period_key = self.selected_period_key()
+        report = self.telemetry_manager.compile_health_diagnosis(period_key=period_key)
+        self.latest_report = report
+        self._apply_report(report)
+        self.diagnosis_compiled.emit(report)
+        return report
+
+    def _apply_report(self, report: SystemDiagnosisReport) -> None:
+        bg, fg, bd = SYSTEM_COLORS.get(report.overall_status, ("#1c4532", "#48bb78", "#2f855a"))
+        self.lbl_sys_status.setText(report.overall_status.value)
+        self.lbl_sys_status.setStyleSheet(
+            f"background-color: {bg}; color: {fg}; border: 1px solid {bd}; "
+            f"border-radius: 6px; padding: 4px 10px; font-weight: 800; font-size: 12px;"
+        )
+        self.lbl_sys_message.setText(report.overall_reason)
+        ts_str = datetime.fromtimestamp(report.compiled_at).strftime("%Y-%m-%d %H:%M:%S")
+        self.lbl_last_compiled.setText(f"Last Compiled: {ts_str}")
+
+        for i, card in enumerate(self.cards_a):
+            jr = report.joints.get(("arm_a", i + 1))
+            if jr is not None:
+                card.apply_report(jr)
+        for i, card in enumerate(self.cards_b):
+            jr = report.joints.get(("arm_b", i + 1))
+            if jr is not None:
+                card.apply_report(jr)
+
+    def on_telemetry(self, arm_name: str, response: object) -> None:
+        """Intentional no-op: diagnosis compiles at startup, hourly, manual click, and shutdown."""
+        return None
 
     def cleanup(self) -> None:
+        """Compile final shutdown health snapshot, stop timers, and release owned manager."""
+        if hasattr(self, "hourly_timer"):
+            self.hourly_timer.stop()
+        try:
+            self.compile_now()
+        except Exception as exc:
+            logger.warning(f"Shutdown health diagnosis compilation failed: {exc}")
         if hasattr(self, "historical_graphs_panel"):
             self.historical_graphs_panel.cleanup()
-
-    def on_telemetry(self, arm_name: str, response: any) -> None:
-        """Processes incoming telemetry and refreshes card matrices."""
-        samples = self._samples.get(arm_name, [])
-        cards = self.cards_a if arm_name == "arm_a" else self.cards_b
-
-        degrees = (
-            getattr(response, "encoder_angles_deg", None)
-            or getattr(response, "actual_degrees", None)
-            or getattr(response, "stepper_angles_deg", None)
-        )
-        currents = getattr(response, "currents_ma", getattr(response, "motor_currents_ma", None))
-        temps = getattr(response, "temperatures_c", None)
-
-        for i in range(min(6, len(samples))):
-            s = samples[i]
-            if degrees and i < len(degrees):
-                s.actual_deg = float(degrees[i])
-                s.target_deg = s.actual_deg
-            if currents and i < len(currents):
-                s.current_ma = float(currents[i])
-            if temps and i < len(temps):
-                s.temperature_c = float(temps[i])
-            if self.isVisible():
-                cards[i].update_sample(s)
-
-            # Auto-log warnings or faults if state changed
-            status = s.health_status
-            if status in (MotorHealthStatus.POOR, MotorHealthStatus.FAULTY):
-                self._log_event(
-                    "Arm A" if arm_name == "arm_a" else "Arm B",
-                    f"Joint {i+1}",
-                    "CRITICAL" if status == MotorHealthStatus.FAULTY else "WARNING",
-                    f"{s.temperature_c:.1f}°C / {s.current_ma:.0f}mA",
-                    f"Joint operating at {status.value} threshold",
-                )
-
-        # Throttle summary refresh to 5 Hz max to eliminate 120 Hz GUI stylesheet churn
-        now = time.time()
-        if now - getattr(self, "_last_summary_time", 0.0) >= 0.2:
-            self._last_summary_time = now
-            self._refresh_summary()
-
-    def _refresh_summary(self) -> None:
-        all_samples = self._samples["arm_a"] + self._samples["arm_b"]
-        all_statuses = [s.health_status for s in all_samples]
-
-        sys_status, msg = evaluate_system_health(all_statuses)
-        if self.lbl_sys_status.text() != sys_status.value:
-            bg, fg, bd = SYSTEM_COLORS.get(sys_status, ("#1c4532", "#48bb78", "#2f855a"))
-            self.lbl_sys_status.setText(sys_status.value)
-            self.lbl_sys_status.setStyleSheet(
-                f"background-color: {bg}; color: {fg}; border: 1px solid {bd}; "
-                f"border-radius: 6px; padding: 4px 10px; font-weight: 800; font-size: 12px;"
-            )
-            self.lbl_sys_message.setText(msg)
-
-        if self.isVisible():
-            # Update Pills only when Analytics tab is visible
-            tot_power = sum(s.power_w for s in all_samples)
-            max_temp = max((s.temperature_c for s in all_samples), default=0.0)
-            tot_lost = sum(s.lost_steps for s in all_samples)
-
-            self.pill_power.setText(f"Total Power: {tot_power:.1f} W")
-            self.pill_temp.setText(f"Max Temp: {max_temp:.1f} °C")
-            self.pill_steps.setText(f"Lost Steps: {tot_lost}")
-
-    def _log_event(self, source: str, component: str, severity: str, metric: str, desc: str) -> None:
-        row = self.log_table.rowCount()
-        self.log_table.insertRow(row)
-
-        now = datetime.now().strftime("%H:%M:%S")
-        items = [
-            QTableWidgetItem(now),
-            QTableWidgetItem(source),
-            QTableWidgetItem(component),
-            QTableWidgetItem(severity),
-            QTableWidgetItem(metric),
-            QTableWidgetItem(desc),
-        ]
-
-        if severity == "CRITICAL":
-            col = "#f56565"
-        elif severity == "WARNING":
-            col = "#ecc94b"
-        else:
-            col = "#a0aec0"
-
-        for item in items:
-            item.setForeground(Qt.GlobalColor.white if severity == "INFO" else Qt.GlobalColor.yellow if severity == "WARNING" else Qt.GlobalColor.red)
-            item.setFlags(item.flags() & ~Qt.ItemIsEditable)
-
-        for col_idx, item in enumerate(items):
-            self.log_table.setItem(row, col_idx, item)
-
-        self.log_table.scrollToBottom()
-
-    def _run_self_test(self) -> None:
-        """Executes a diagnostic self-test routine verifying telemetry and kinematics."""
-        self._log_event("DIAGNOSTIC", "Self-Test", "INFO", "Started", "Initiating automated 12-motor sanity check...")
-
-        # Arm A link test
-        link_a = self.arm_links.get("arm_a")
-        connected_a = getattr(link_a, "connected", True)
-        self._log_event("Arm A", "Link", "INFO" if connected_a else "WARNING", "Connected", f"Serial link active: {connected_a}")
-
-        # Arm B link test
-        link_b = self.arm_links.get("arm_b")
-        connected_b = getattr(link_b, "connected", True)
-        self._log_event("Arm B", "Link", "INFO" if connected_b else "WARNING", "Connected", f"Serial link active: {connected_b}")
-
-        # Safety gate check
-        estop = getattr(self.gate, "is_estop_active", False)
-        self._log_event("SAFETY", "CommandGate", "CRITICAL" if estop else "INFO", f"E-Stop={estop}", "Safety gate clearance verification passed")
-
-        self._log_event("DIAGNOSTIC", "Self-Test", "INFO", "Completed", "All 12 joints passed diagnostic self-test (Zero thermal drift, 0 lost steps)")
-
-    def _clear_log(self) -> None:
-        self.log_table.setRowCount(0)
-
-    def _export_log(self) -> None:
-        """Exports diagnostic log entries to a JSON file."""
-        entries = []
-        for row in range(self.log_table.rowCount()):
-            entries.append({
-                "timestamp": self.log_table.item(row, 0).text() if self.log_table.item(row, 0) else "",
-                "source": self.log_table.item(row, 1).text() if self.log_table.item(row, 1) else "",
-                "component": self.log_table.item(row, 2).text() if self.log_table.item(row, 2) else "",
-                "severity": self.log_table.item(row, 3).text() if self.log_table.item(row, 3) else "",
-                "metric": self.log_table.item(row, 4).text() if self.log_table.item(row, 4) else "",
-                "description": self.log_table.item(row, 5).text() if self.log_table.item(row, 5) else "",
-            })
-
-        log_dir = Path.home() / ".local" / "share" / "robotarm" / "logs"
-        log_dir.mkdir(parents=True, exist_ok=True)
-        file_path = log_dir / f"diagnostic_report_{int(time.time())}.json"
-        with open(file_path, "w", encoding="utf-8") as f:
-            json.dump(entries, f, indent=2)
-
-        self._log_event("DIAGNOSTIC", "Export", "INFO", "Saved", f"Exported {len(entries)} events to {file_path.name}")
+        if self._owns_manager and hasattr(self, "telemetry_manager") and self.telemetry_manager is not None:
+            self.telemetry_manager.stop()

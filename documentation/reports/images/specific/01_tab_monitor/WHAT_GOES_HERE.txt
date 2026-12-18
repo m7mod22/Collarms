@@ -1,0 +1,13 @@
+Drop images for: specific/01_tab_monitor.md (and .doc)
+============================================================
+
+Suggested filenames (any clear image name works if you only have 1-2 photos,
+or use these exact names for instant automatic placement):
+
+1. tab_01_monitor_numbers.png
+   What to capture: Screenshot of Monitor → Monitoring numbers showing both Arm A and Arm B telemetry panels with total arm power and all 12 motor cards visible.
+   Caption: Figure 1 — Monitoring Numbers view displaying per-arm total power alongside live current, temperature, torque, and health for all 12 joints.
+
+2. tab_01_monitor_graphs.png
+   What to capture: Screenshot of Monitor → Monitoring graphs showing the Info Type & Timeline bar, Pause/Clear buttons, joint charts, and the locked Total Power (W) 7th chart.
+   Caption: Figure 2 — Fixed-scale monitoring charts with a locked 0–240 W Total Power graph per arm and selectable historical timelines.

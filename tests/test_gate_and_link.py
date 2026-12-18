@@ -114,14 +114,29 @@ def test_command_gate_viability_checks():
 
     gate = CommandGate({"arm_a": link_a, "arm_b": link_b})
 
-    # 1. Out-of-bounds joint angle rejected as not viable
+    # 1. Drive hardware joint bounds allowed (+/-200 on J1) & out-of-bounds rejected
     ok, msg = gate.submit_command("arm_a", MoveJointsCommand([200.0, 0.0, 0.0, 0.0, 0.0, 0.0]))
+    assert ok is True, msg
+    with link_a._lock:
+        link_a.current_angles = [0.0] * 6
+        link_a.target_angles = [0.0] * 6
+        link_a.state = ArmState.IDLE
+    gate._arm_moving["arm_a"] = False
+
+    ok, msg = gate.submit_command("arm_a", MoveJointsCommand([250.0, 0.0, 0.0, 0.0, 0.0, 0.0]))
     assert ok is False
     assert "not viable" in msg.lower()
 
-    # 2. HomeCommand pre-checked by Predictive Guard
+    ok, msg = gate.submit_command("arm_a", MoveJointsCommand([0.0, 45.0, 0.0, 0.0, 0.0, 0.0]))
+    assert ok is False
+    assert "not viable" in msg.lower()
+    ok, msg = gate.submit_command("arm_b", MoveJointsCommand([0.0, 45.0, 0.0, 0.0, 0.0, 0.0]))
+    assert ok is False
+    assert "not viable" in msg.lower()
+
+    # 2. HomeCommand pre-checked by Predictive Guard (folded home [0, -170, 140, 0, 0, 0])
     gate.set_collision_predictor(
-        lambda arm, q: (SafetyState.STOP, 10.0) if all(v == 0.0 for v in q) else (SafetyState.SAFE, 300.0)
+        lambda arm, q: (SafetyState.STOP, 10.0) if list(q[:3]) == [0.0, -170.0, 140.0] else (SafetyState.SAFE, 300.0)
     )
     ok, msg = gate.submit_command("arm_a", HomeCommand())
     assert ok is False
@@ -188,12 +203,12 @@ def test_gate_blocks_inflight_midmove_bypass():
 
         # Pair predictor:
         # - J1=30, J2=0 (arm_b=0) -> SAFE
-        # - J1=0,  J2=45 (arm_b=0) -> SAFE
-        # - J1=30, J2=45 -> STOP (collision when both joints reach target!)
+        # - J1=0,  J2=-45 (arm_b=0) -> SAFE
+        # - J1=30, J2=-45 -> STOP (collision when both joints reach target!)
         # - arm_a J1=30 & arm_b J1=35 -> STOP (cross-arm collision at in-flight targets)
         # - arm_a J1 passing through 25..35 while moving -20 -> 80 -> STOP (swept path collision)
         def pair_pred(qa, qb):
-            if abs(qa[0] - 30.0) < 5.0 and abs(qa[1] - 45.0) < 5.0:
+            if abs(qa[0] - 30.0) < 5.0 and abs(qa[1] - (-45.0)) < 5.0:
                 return SafetyState.STOP, 20.0
             if abs(qa[0] - 30.0) < 5.0 and abs(qb[0] - 35.0) < 5.0:
                 return SafetyState.STOP, 25.0
@@ -203,7 +218,7 @@ def test_gate_blocks_inflight_midmove_bypass():
 
         gate.set_pair_collision_predictor(pair_pred)
 
-        # 1. Same arm: move J1 -> 30 (SAFE), then before J1 arrives, move J2 -> 45 via targets_dict
+        # 1. Same arm: move J1 -> 30 (SAFE), then before J1 arrives, move J2 -> -45 via targets_dict
         ok1, msg1 = gate.submit_command(
             "arm_a",
             MoveJointsCommand(joint_angles_deg=[30.0, 0.0, 0.0, 0.0, 0.0, 0.0], targets_dict={1: 30.0}, speed_deg_s=15.0),
@@ -212,7 +227,7 @@ def test_gate_blocks_inflight_midmove_bypass():
         # Mid-flight: link_a.current_angles[0] is still near 0, NOT 30
         ok2, msg2 = gate.submit_command(
             "arm_a",
-            MoveJointsCommand(joint_angles_deg=[0.0, 45.0, 0.0, 0.0, 0.0, 0.0], targets_dict={2: 45.0}, speed_deg_s=15.0),
+            MoveJointsCommand(joint_angles_deg=[0.0, -45.0, 0.0, 0.0, 0.0, 0.0], targets_dict={2: -45.0}, speed_deg_s=15.0),
         )
         assert ok2 is False
         assert "predictive guard" in msg2.lower()

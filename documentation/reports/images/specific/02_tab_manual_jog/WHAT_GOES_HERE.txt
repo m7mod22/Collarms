@@ -1,0 +1,17 @@
+Drop images for: specific/02_tab_manual_jog.md (and .doc)
+============================================================
+
+Suggested filenames (any clear image name works if you only have 1-2 photos,
+or use these exact names for instant automatic placement):
+
+1. tab_02_direct_manual_jog.png
+   What to capture: Screenshot of Manual jog → Direct manual jog showing the Jog Speed bar, J1–J6 sliders with −/+/Go to controls, Cartesian Jog buttons, and Symmetric Movement button.
+   Caption: Figure 1 — Direct Manual Jog panel combining safe speed-limited joint controls, Cartesian jogging, and mirrored Symmetric Movement.
+
+2. tab_02_delta_teleop.png
+   What to capture: Screenshot of Manual jog → Delta Teleop showing both arm cards, Speed Response bar, Start/End Operation controls, and the Calibration or Operation History drawer open.
+   Caption: Figure 2 — Delta Teleop workspace showing shared operation timing, per-arm gripper target %, calibration drawer, and saved operation history.
+
+3. tab_02_physical_delta_pen.jpg
+   What to capture: Close-up photo of the physical handheld Delta-Pen controller held in a hand, clearly showing the stylus, push buttons (Clutch, Gripper, Start/End), and wiring.
+   Caption: Figure 3 — Passive handheld Delta-Pen controller feeding 6 analog channels and 3 debounced buttons directly to its arm's Arduino Mega.

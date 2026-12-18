@@ -83,9 +83,24 @@ def test_monitor_fixed_axes_and_yaml_limits(monitor_setup):
     # Switch to Power
     mode.combo_info_type.setCurrentText("Power")
     view_x, view_y = mode.plots_a[0].getViewBox().viewRange()
-    # Motor power: 3A * 12V = 36W
+    # Normal DRV8825 motor power: 3A * 24V = 72W; J2 TB6600: 4.5A * 24V = 108W
     assert abs(view_y[0] - 0.0) < 0.1
-    assert abs(view_y[1] - 36.0) < 0.1
+    assert abs(view_y[1] - 72.0) < 0.1
+
+    _, j2_pwr_y = mode.plots_a[1].getViewBox().viewRange()
+    assert abs(j2_pwr_y[0] - 0.0) < 0.1
+    assert abs(j2_pwr_y[1] - 108.0) < 0.1
+
+    mode.combo_info_type.setCurrentText("Ampere")
+    _, j2_curr_y = mode.plots_a[1].getViewBox().viewRange()
+    assert abs(j2_curr_y[0] - 0.0) < 0.1
+    assert abs(j2_curr_y[1] - 4.5) < 0.1
+
+    # Switch to Lost Steps (0 to 50 steps)
+    mode.combo_info_type.setCurrentText("Lost Steps")
+    _, ls_y = mode.plots_a[0].getViewBox().viewRange()
+    assert abs(ls_y[0] - 0.0) < 0.1
+    assert abs(ls_y[1] - 50.0) < 0.1
 
     # Total power plot Y-limit: 240W (always Total Power (W) even in Ampere mode)
     tp_x, tp_y = mode.total_power_plot_a.getViewBox().viewRange()
@@ -220,7 +235,6 @@ def test_monitor_all_motor_cards_health_perfect(monitor_setup):
     pos_resp = PositionResponse(
         stepper_angles_deg=[45.0, 30.0, -15.0, 0.0, 10.0, -5.0],
         encoder_angles_deg=[45.0, 30.0, -15.0, 0.0, 10.0, -5.0],
-        seq=1,
     )
     mode.on_telemetry("arm_a", pos_resp)
 
@@ -244,12 +258,53 @@ def test_main_window_health_badges_remain_perfect(monitor_setup):
         pos_resp = PositionResponse(
             stepper_angles_deg=[45.0, 30.0, -15.0, 0.0, 10.0, -5.0],
             encoder_angles_deg=[45.0, 30.0, -15.0, 0.0, 10.0, -5.0],
-            seq=1,
         )
         win._on_telemetry_received("arm_a", pos_resp)
 
-        # Health badge must stay Perfect, not turn to Faulty!
+        # Health badge must stay Perfect during normal motion (synced from compiled report)
         assert win.arm_a_health_badge.text() == "Perfect"
+        assert win.arm_b_health_badge.text() == "Perfect"
+
+        # Simulation EnvironmentResponse via FakeArmLink must NOT contaminate real-operation diagnosis
+        from app.core.protocol import EnvironmentResponse
+        sim_env = EnvironmentResponse(
+            temperatures_c=[91.0, 91.0, 91.0, 91.0, 91.0, 91.0],
+            currents_ma=[2800.0, 4400.0, 2800.0, 2800.0, 2000.0, 2000.0],
+        )
+        win._on_telemetry_received("arm_a", sim_env)
+        sim_compile = win.analytics_mode.compile_now()
+        assert sim_compile.joints[("arm_a", 1)].sample_count == 0
+        assert win.arm_a_health_badge.text() == "Perfect"
+
+        # When compiled report degrades Arm A Joint 1 from REAL operation, top toolbar & Monitor cards sync identically
+        import time as _t
+        from app.core.telemetry import MotorHealthStatus, MotorTelemetrySample
+        now = _t.time()
+        day_start = now - 86400.0
+        win.monitor_mode.manager.db.insert_raw_batch([
+            # Baseline healthy (first hour)
+            *(
+                MotorTelemetrySample(
+                    arm="arm_a", joint_id=1, target_deg=0.0, actual_deg=0.0,
+                    current_ma=700.0, temperature_c=32.0, lost_steps=0,
+                    timestamp=day_start + 300.0 + i * 60.0, is_real=True,
+                )
+                for i in range(3)
+            ),
+            # Recent fault (last hour)
+            *(
+                MotorTelemetrySample(
+                    arm="arm_a", joint_id=1, target_deg=0.0, actual_deg=0.0,
+                    current_ma=2550.0, temperature_c=84.0, lost_steps=15,
+                    timestamp=now - 1200.0 + i * 60.0, is_real=True,
+                )
+                for i in range(3)
+            ),
+        ])
+        report = win.analytics_mode.compile_now()
+        assert report.joints[("arm_a", 1)].health_state == MotorHealthStatus.FAULTY
+        assert win.arm_a_health_badge.text() == "Faulty"
+        assert win.monitor_mode.motor_cards_a[0].lbl_health.text() == "FAULTY"
         assert win.arm_b_health_badge.text() == "Perfect"
     finally:
         win.close()

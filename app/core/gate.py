@@ -25,26 +25,42 @@ from enum import Enum
 from typing import Callable, Deque, Dict, List, Optional, Tuple, Union
 
 from app.core.arm_link import BaseArmLink
+from app.core.kinematics import ArmKinematicParams, default_ready_angles
 from app.core.protocol import (
-    AchievedResponse,
     AckResponse,
     ArmState,
     ClearFaultCommand,
     CommandType,
+    DoneResponse,
+    EngageCommand,
     EnvironmentResponse,
-    FaultResponse,
+    ErrorResponse,
+    EventResponse,
+    FaultCode,
     GripperCommand,
     HomeCommand,
     JogCommand,
     MoveJointsCommand,
     PingCommand,
     PositionResponse,
+    ReadyResponse,
+    ReleaseCommand,
     ResponseType,
     SetSpeedCommand,
     StatusResponse,
+    StepRawCommand,
     StopCommand,
     encode_command,
 )
+
+DEFAULT_JOINT_LIMITS: List[Tuple[float, float]] = [
+    (-200.0, 200.0),  # J1
+    (-30.0, 200.0),   # J2
+    (-120.0, 150.0),  # J3
+    (-200.0, 200.0),  # J4
+    (-170.0, 170.0),  # J5
+    (-200.0, 200.0),  # J6
+]
 
 logger = logging.getLogger(__name__)
 
@@ -203,6 +219,28 @@ def parse_terminal_command(command_str: str) -> Optional[Tuple[Optional[str], Co
         arm = tokens[1].lower() if len(tokens) > 1 else None
         return arm, PingCommand()
 
+    if cmd_verb == "RELEASE":
+        if len(tokens) < 2:
+            raise ValueError("Usage: RELEASE <arm> [joint_id=0]")
+        arm = tokens[1].lower()
+        joint_id = int(tokens[2]) if len(tokens) > 2 else 0
+        return arm, ReleaseCommand(joint_id=joint_id)
+
+    if cmd_verb == "ENGAGE":
+        if len(tokens) < 2:
+            raise ValueError("Usage: ENGAGE <arm> [joint_id=0]")
+        arm = tokens[1].lower()
+        joint_id = int(tokens[2]) if len(tokens) > 2 else 0
+        return arm, EngageCommand(joint_id=joint_id)
+
+    if cmd_verb == "STEP_RAW":
+        if len(tokens) < 4:
+            raise ValueError("Usage: STEP_RAW <arm> <joint_id> <steps>")
+        arm = tokens[1].lower()
+        joint_id = int(tokens[2])
+        steps = int(tokens[3])
+        return arm, StepRawCommand(joint_id=joint_id, steps=steps)
+
     raise ValueError(f"Unrecognized command verb: {cmd_verb}")
 
 
@@ -215,11 +253,20 @@ class CommandGate:
         slow_speed_scale: float = 0.6,
         close_speed_scale: float = 0.6,
         danger_speed_scale: float = 0.8,
+        joint_limits: Optional[Dict[str, List[Tuple[float, float]]]] = None,
     ) -> None:
         self._links = arm_links
         self._slow_speed_scale = max(0.05, min(1.0, slow_speed_scale))
         self._close_speed_scale = max(0.05, min(1.0, close_speed_scale))
         self._danger_speed_scale = max(0.05, min(1.0, danger_speed_scale))
+        self._joint_limits: Dict[str, List[Tuple[float, float]]] = {
+            arm: (
+                list(joint_limits[arm])
+                if joint_limits and arm in joint_limits
+                else list(ArmKinematicParams(arm_name=arm).joint_limits)
+            )
+            for arm in arm_links
+        }
 
         self._safety_state: SafetyState = SafetyState.SAFE
         self._estop_active: bool = False
@@ -235,6 +282,7 @@ class CommandGate:
 
         self._lock = threading.RLock()
         self._listeners: List[GateListener] = []
+        self._link_listeners: Dict[str, Callable] = {}
         self.router = TerminalStreamRouter()
         # Collaboration Modes (e.g. "symmetric": follower_arm -> {mode: leader_arm})
         self._collaboration_modes: Dict[str, Dict[str, str]] = {arm: {} for arm in arm_links}
@@ -247,35 +295,88 @@ class CommandGate:
         for arm_name, link in self._links.items():
             self._attach_link_listener(arm_name, link)
 
+    def set_joint_limits(self, arm_name: str, limits: List[Tuple[float, float]]) -> None:
+        """Configure per-joint (min_deg, max_deg) bounds for an arm."""
+        with self._lock:
+            if len(limits) == 6:
+                self._joint_limits[arm_name] = [(float(lo), float(hi)) for lo, hi in limits]
+
+    def get_joint_limits(self, arm_name: str) -> List[Tuple[float, float]]:
+        with self._lock:
+            if arm_name in self._joint_limits:
+                return list(self._joint_limits[arm_name])
+            return list(ArmKinematicParams(arm_name=arm_name).joint_limits)
+
+    def replace_arm_links(self, new_links: Dict[str, BaseArmLink]) -> None:
+        """Hot-swap hardware/simulation arm links while preserving gate safety state."""
+        with self._lock:
+            for arm_name, old_link in list(self._links.items()):
+                cb = self._link_listeners.pop(arm_name, None)
+                if cb is not None and hasattr(old_link, "remove_listener"):
+                    old_link.remove_listener(cb)
+            self._links = new_links
+            self._arm_moving = {arm: False for arm in new_links}
+            self._commanded_targets = {
+                arm: list(getattr(link, "current_angles", [0.0] * 6))[:6]
+                for arm, link in new_links.items()
+            }
+            for arm in new_links:
+                self._joint_limits.setdefault(arm, list(ArmKinematicParams(arm_name=arm).joint_limits))
+                self._collaboration_modes.setdefault(arm, {})
+                self._attach_link_listener(arm, new_links[arm])
+        self._notify()
+
     def _attach_link_listener(self, arm_name: str, link: BaseArmLink) -> None:
         def on_response(resp: ResponseType) -> None:
             if isinstance(resp, AckResponse):
                 self.router.route(
                     StreamChannel.PROTOCOL,
-                    "[ACK]",
-                    f"[{arm_name}] ACK {resp.seq or ''}".strip(),
+                    "[OK]",
+                    f"[{arm_name}] OK {resp.seq or ''} {resp.command}".strip(),
                     arm_name=arm_name,
                 )
-            elif isinstance(resp, AchievedResponse):
+            elif isinstance(resp, DoneResponse):
                 with self._lock:
                     self._arm_moving[arm_name] = False
                 self.router.route(
                     StreamChannel.PROTOCOL,
-                    "[ACHIEVED]",
-                    f"[{arm_name}] ACHIEVED {resp.seq}",
+                    "[DONE]",
+                    f"[{arm_name}] DONE {resp.seq}",
                     arm_name=arm_name,
                 )
-            elif isinstance(resp, FaultResponse):
+            elif isinstance(resp, ReadyResponse):
+                self.router.route(
+                    StreamChannel.PROTOCOL,
+                    "[READY]",
+                    f"[{arm_name}] READY {resp.arm} fw={resp.fw_version} proto={resp.proto_version}",
+                    arm_name=arm_name,
+                )
+            elif isinstance(resp, ErrorResponse):
                 with self._lock:
                     self._arm_moving[arm_name] = False
                 self.router.route(
                     StreamChannel.PROTOCOL,
-                    "[FAULT]",
-                    f"[{arm_name}] FAULT {resp.seq} J{resp.joint or '?'} {resp.reason}",
+                    "[ERR]",
+                    f"[{arm_name}] ERR seq={resp.seq} code={resp.error_code} {resp.name} {resp.message}".strip(),
+                    arm_name=arm_name,
+                )
+            elif isinstance(resp, EventResponse):
+                args_str = " ".join(str(a) for a in resp.args)
+                self.router.route(
+                    StreamChannel.SYSTEM_SAFETY,
+                    "[EVT]",
+                    f"[{arm_name}] EVT {resp.name} {args_str}".strip(),
                     arm_name=arm_name,
                 )
             elif isinstance(resp, PositionResponse):
-                enc_vals = resp.encoder_angles_deg if resp.encoder_angles_deg else resp.stepper_angles_deg
+                enc_vals: List[float] = []
+                if resp.encoder_angles_deg and len(resp.encoder_angles_deg) == len(resp.stepper_angles_deg):
+                    enc_vals = [
+                        e if e is not None else s
+                        for s, e in zip(resp.stepper_angles_deg, resp.encoder_angles_deg)
+                    ]
+                elif resp.stepper_angles_deg:
+                    enc_vals = list(resp.stepper_angles_deg)
                 if enc_vals:
                     with self._lock:
                         if not self._arm_moving.get(arm_name, False):
@@ -288,8 +389,8 @@ class CommandGate:
                     arm_name=arm_name,
                 )
             elif isinstance(resp, EnvironmentResponse):
-                temp_str = " ".join(f"{t:.1f}C" for t in resp.temperatures_c)
-                curr_str = " ".join(f"{int(c)}mA" for c in resp.currents_ma)
+                temp_str = " ".join(f"{t:.1f}C" if t is not None else "x" for t in resp.temperatures_c)
+                curr_str = " ".join(f"{int(c)}mA" if c is not None else "x" for c in resp.currents_ma)
                 self.router.route(
                     StreamChannel.TEMPERATURE_POWER,
                     "[TEMP]",
@@ -306,12 +407,19 @@ class CommandGate:
                 with self._lock:
                     if resp.state in (ArmState.IDLE, ArmState.STOPPED, ArmState.FAULT):
                         self._arm_moving[arm_name] = False
+                tag = "[FAULT]" if resp.state == ArmState.FAULT else "[STATUS]"
+                fault_info = (
+                    f" ({resp.fault_code.name})"
+                    if resp.fault_code != FaultCode.NONE
+                    else ""
+                )
                 self.router.route(
                     StreamChannel.SYSTEM_SAFETY,
-                    "[STATUS]",
-                    f"[{arm_name}] {resp.state.value} {resp.message}",
+                    tag,
+                    f"[{arm_name}] {resp.state.value}{fault_info} {resp.message}".strip(),
                     arm_name=arm_name,
                 )
+        self._link_listeners[arm_name] = on_response
         link.add_listener(on_response)
 
     def add_listener(self, listener: GateListener) -> None:
@@ -536,6 +644,160 @@ class CommandGate:
     # Command Dispatch Chokepoint
     # --------------------------------------------------------------------------
 
+    def _resolve_checked_target(
+        self,
+        arm_name: str,
+        command: CommandType,
+        require_connected: bool = True,
+    ) -> Tuple[bool, Optional[List[float]], str]:
+        """Validate connection, safety interlocks, and joint bounds, returning resolved target joints."""
+        link = self._links.get(arm_name)
+        if not link:
+            return False, None, f"Unknown arm identifier: {arm_name}"
+
+        if isinstance(command, (PingCommand, StopCommand)):
+            if require_connected and not link.is_connected:
+                return False, None, f"Arm '{arm_name}' is not connected."
+            return True, None, "Viable"
+
+        if require_connected and not link.is_connected:
+            return False, None, f"Arm '{arm_name}' is not connected."
+
+        if self._estop_active:
+            if isinstance(command, ClearFaultCommand):
+                return False, None, "Cannot clear faults while E-Stop is active. Release E-Stop first."
+            return False, None, "Command rejected: Emergency Stop is active."
+
+        if self._safety_state == SafetyState.STOP and not isinstance(command, ClearFaultCommand):
+            return False, None, f"Command rejected: Inter-arm collision STOP ({self._min_distance_mm:.1f} mm)."
+
+        target_joints: Optional[List[float]] = None
+        is_moving_now = link.is_connected and (
+            getattr(link, "state", None) in (ArmState.MOVING, ArmState.HOMING)
+            or self._arm_moving.get(arm_name, False)
+        )
+        if isinstance(command, MoveJointsCommand):
+            limits = self._joint_limits.get(arm_name, DEFAULT_JOINT_LIMITS)
+            if command.joint_angles_deg and len(command.joint_angles_deg) != 6:
+                return False, None, f"Move not viable: expected 6 joint angles, got {len(command.joint_angles_deg)}."
+            for idx, val in enumerate(command.joint_angles_deg, start=1):
+                lo, hi = limits[idx - 1]
+                if not math.isfinite(val) or val < lo or val > hi:
+                    return False, None, f"Move not viable: J{idx} target {val}° is out of [{lo:g}°, {hi:g}°] bounds."
+            if command.targets_dict and is_moving_now:
+                active_base = list(
+                    getattr(link, "target_angles", self._commanded_targets.get(arm_name, command.joint_angles_deg or [0.0] * 6))
+                )[:6]
+                while len(active_base) < 6:
+                    active_base.append(0.0)
+                for j_id, ang in command.targets_dict.items():
+                    if not (1 <= j_id <= 6):
+                        return False, None, f"Move not viable: invalid joint {j_id}."
+                    lo, hi = limits[j_id - 1]
+                    if not math.isfinite(ang) or ang < lo or ang > hi:
+                        return False, None, f"Move not viable: J{j_id} target {ang}° is out of [{lo:g}°, {hi:g}°] bounds."
+                    active_base[j_id - 1] = float(ang)
+                target_joints = active_base
+            elif command.targets_dict:
+                base_angles = (
+                    list(command.joint_angles_deg)
+                    if len(command.joint_angles_deg) == 6
+                    else list(getattr(link, "current_angles", [0.0] * 6))[:6]
+                )
+                while len(base_angles) < 6:
+                    base_angles.append(0.0)
+                target_joints = base_angles
+                for j_id, ang in command.targets_dict.items():
+                    if not (1 <= j_id <= 6):
+                        return False, None, f"Move not viable: invalid joint {j_id}."
+                    lo, hi = limits[j_id - 1]
+                    if not math.isfinite(ang) or ang < lo or ang > hi:
+                        return False, None, f"Move not viable: J{j_id} target {ang}° is out of [{lo:g}°, {hi:g}°] bounds."
+                    target_joints[j_id - 1] = float(ang)
+            else:
+                target_joints = list(command.joint_angles_deg)
+        elif isinstance(command, HomeCommand):
+            home_q = default_ready_angles(arm_name)
+            if command.joint_id is not None and 1 <= command.joint_id <= 6:
+                if is_moving_now:
+                    base_q = list(
+                        getattr(link, "target_angles", self._commanded_targets.get(arm_name, list(home_q)))
+                    )[:6]
+                else:
+                    base_q = list(getattr(link, "current_angles", list(home_q)))[:6]
+                while len(base_q) < 6:
+                    base_q.append(0.0)
+                base_q[command.joint_id - 1] = home_q[command.joint_id - 1]
+                target_joints = base_q
+            else:
+                target_joints = list(home_q)
+        elif isinstance(command, JogCommand):
+            if not math.isfinite(command.velocity_deg_s) or not (1 <= command.joint_id <= 6):
+                return False, None, f"Move not viable: invalid jog J{command.joint_id} velocity {command.velocity_deg_s}."
+            if abs(command.velocity_deg_s) > 1e-3:
+                cur_angles = getattr(link, "current_angles", None)
+                if cur_angles is not None and 1 <= command.joint_id <= len(cur_angles):
+                    target_joints = list(cur_angles)
+                    target_joints[command.joint_id - 1] += command.velocity_deg_s * 0.2
+
+        return True, target_joints, "Viable"
+
+    def _safety_scale_for_state(self, effective_state: SafetyState) -> float:
+        """Return velocity scaling factor associated with the active safety state."""
+        if effective_state == SafetyState.CLOSE:
+            return self._close_speed_scale
+        if effective_state == SafetyState.DANGER:
+            return self._danger_speed_scale
+        if effective_state == SafetyState.SLOW:
+            return self._slow_speed_scale
+        return 1.0
+
+    def _apply_safety_scaling(
+        self, arm_name: str, command: CommandType, effective_state: SafetyState
+    ) -> CommandType:
+        """Scale MoveJointsCommand/JogCommand speed uniformly when effective_state restricts motion."""
+        if effective_state not in (SafetyState.CLOSE, SafetyState.DANGER, SafetyState.SLOW):
+            return command
+        scale = self._safety_scale_for_state(effective_state)
+        if isinstance(command, MoveJointsCommand):
+            scaled_speed = max(1.0, command.speed_deg_s * scale)
+            scaled_pct = max(1.0, command.speed_pct * scale) if command.speed_pct is not None else None
+            logger.info(
+                f"[{arm_name}] Motion scaled down by {effective_state.value} state ({command.speed_deg_s} -> {scaled_speed} deg/s)"
+            )
+            return dataclasses.replace(command, speed_deg_s=scaled_speed, speed_pct=scaled_pct)
+        if isinstance(command, JogCommand):
+            return dataclasses.replace(command, velocity_deg_s=command.velocity_deg_s * scale)
+        return command
+
+    def _dispatch_to_link(self, arm_name: str, final_command: CommandType) -> bool:
+        """Send prepared command to the arm link, update tracked targets, and log protocol TX."""
+        link = self._links[arm_name]
+        success = link.send(final_command)
+        if success:
+            if isinstance(final_command, MoveJointsCommand):
+                if hasattr(link, "target_angles") and link.target_angles:
+                    self._commanded_targets[arm_name] = list(link.target_angles)[:6]
+                else:
+                    self._commanded_targets[arm_name] = list(final_command.joint_angles_deg)[:6]
+                self._arm_moving[arm_name] = True
+            elif isinstance(final_command, HomeCommand):
+                home_q = default_ready_angles(arm_name)
+                if final_command.joint_id is not None and 1 <= final_command.joint_id <= 6:
+                    self._commanded_targets[arm_name][final_command.joint_id - 1] = home_q[final_command.joint_id - 1]
+                else:
+                    self._commanded_targets[arm_name] = list(home_q)
+                self._arm_moving[arm_name] = True
+
+        wire_text = encode_command(final_command).strip()
+        self.router.route(
+            StreamChannel.PROTOCOL,
+            "[TX]",
+            f"[{arm_name}] {wire_text}",
+            arm_name=arm_name,
+        )
+        return success
+
     def check_move_viability(
         self,
         arm_name: str,
@@ -552,93 +814,17 @@ class CommandGate:
         Returns (viable, predicted_state, predicted_distance_mm, reason).
         """
         with self._lock:
-            link = self._links.get(arm_name)
-            if not link:
-                return False, self._safety_state, self._min_distance_mm, f"Unknown arm identifier: {arm_name}"
+            valid, target_joints, reason = self._resolve_checked_target(
+                arm_name, command, require_connected=require_connected
+            )
+            if not valid:
+                state = SafetyState.STOP if "collision STOP" in reason else self._safety_state
+                return False, state, self._min_distance_mm, reason
 
             if isinstance(command, (PingCommand, StopCommand)):
-                if require_connected and not link.is_connected:
-                    return False, self._safety_state, self._min_distance_mm, f"Arm '{arm_name}' is not connected."
                 return True, self._safety_state, self._min_distance_mm, "Viable"
 
-            if require_connected and not link.is_connected:
-                return False, self._safety_state, self._min_distance_mm, f"Arm '{arm_name}' is not connected."
-
-            if self._estop_active:
-                if isinstance(command, ClearFaultCommand):
-                    return False, self._safety_state, self._min_distance_mm, (
-                        "Cannot clear faults while E-Stop is active. Release E-Stop first."
-                    )
-                return False, self._safety_state, self._min_distance_mm, "Command rejected: Emergency Stop is active."
-
-            if self._safety_state == SafetyState.STOP and not isinstance(command, ClearFaultCommand):
-                return False, SafetyState.STOP, self._min_distance_mm, (
-                    f"Command rejected: Inter-arm collision STOP ({self._min_distance_mm:.1f} mm)."
-                )
-
-            # Mechanical joint bounds & numeric validity check (resolving active multi-axis targets)
-            target_joints: Optional[List[float]] = None
-            is_moving_now = link.is_connected and (
-                getattr(link, "state", None) in (ArmState.MOVING, ArmState.HOMING)
-                or self._arm_moving.get(arm_name, False)
-            )
-            if isinstance(command, MoveJointsCommand):
-                if len(command.joint_angles_deg) != 6:
-                    return False, self._safety_state, self._min_distance_mm, (
-                        f"Move not viable: expected 6 joint angles, got {len(command.joint_angles_deg)}."
-                    )
-                for idx, val in enumerate(command.joint_angles_deg, start=1):
-                    if not math.isfinite(val) or val < -180.0 or val > 180.0:
-                        return False, self._safety_state, self._min_distance_mm, (
-                            f"Move not viable: J{idx} target {val}° is out of [-180°, 180°] bounds."
-                        )
-                if command.targets_dict and is_moving_now:
-                    active_base = list(
-                        getattr(link, "target_angles", self._commanded_targets.get(arm_name, command.joint_angles_deg))
-                    )[:6]
-                    while len(active_base) < 6:
-                        active_base.append(0.0)
-                    for j_id, ang in command.targets_dict.items():
-                        if not (1 <= j_id <= 6) or not math.isfinite(ang) or ang < -180.0 or ang > 180.0:
-                            return False, self._safety_state, self._min_distance_mm, (
-                                f"Move not viable: J{j_id} target {ang}° is out of [-180°, 180°] bounds."
-                            )
-                        active_base[j_id - 1] = float(ang)
-                    target_joints = active_base
-                elif command.targets_dict:
-                    target_joints = list(command.joint_angles_deg)
-                    for j_id, ang in command.targets_dict.items():
-                        if not (1 <= j_id <= 6) or not math.isfinite(ang) or ang < -180.0 or ang > 180.0:
-                            return False, self._safety_state, self._min_distance_mm, (
-                                f"Move not viable: J{j_id} target {ang}° is out of [-180°, 180°] bounds."
-                            )
-                        target_joints[j_id - 1] = float(ang)
-                else:
-                    target_joints = list(command.joint_angles_deg)
-            elif isinstance(command, HomeCommand):
-                if command.joint_id is not None and 1 <= command.joint_id <= 6:
-                    if is_moving_now:
-                        base_q = list(
-                            getattr(link, "target_angles", self._commanded_targets.get(arm_name, [0.0] * 6))
-                        )[:6]
-                    else:
-                        base_q = list(getattr(link, "current_angles", [0.0] * 6))[:6]
-                    while len(base_q) < 6:
-                        base_q.append(0.0)
-                    base_q[command.joint_id - 1] = 0.0
-                    target_joints = base_q
-                else:
-                    target_joints = [0.0] * 6
-            elif isinstance(command, JogCommand):
-                if not math.isfinite(command.velocity_deg_s) or not (1 <= command.joint_id <= 6):
-                    return False, self._safety_state, self._min_distance_mm, (
-                        f"Move not viable: invalid jog J{command.joint_id} velocity {command.velocity_deg_s}."
-                    )
-                if abs(command.velocity_deg_s) > 1e-3:
-                    cur_angles = getattr(link, "current_angles", None)
-                    if cur_angles is not None and 1 <= command.joint_id <= len(cur_angles):
-                        target_joints = list(cur_angles)
-                        target_joints[command.joint_id - 1] += command.velocity_deg_s * 0.2
+            link = self._links[arm_name]
 
             predicted_state: Optional[SafetyState] = None
             predicted_dist: float = self._min_distance_mm
@@ -795,66 +981,181 @@ class CommandGate:
             if predicted_state in (SafetyState.CLOSE, SafetyState.DANGER) and effective_state == SafetyState.SAFE:
                 effective_state = predicted_state
 
-            final_command = command
-            if effective_state in (SafetyState.CLOSE, SafetyState.DANGER, SafetyState.SLOW):
-                if effective_state == SafetyState.CLOSE:
-                    scale = self._close_speed_scale
-                elif effective_state == SafetyState.DANGER:
-                    scale = self._danger_speed_scale
-                else:
-                    scale = self._slow_speed_scale
+            final_command = self._apply_safety_scaling(arm_name, command, effective_state)
 
-                if isinstance(command, MoveJointsCommand):
-                    scaled_speed = max(1.0, command.speed_deg_s * scale)
-                    scaled_pct = (
-                        max(1.0, command.speed_pct * scale)
-                        if command.speed_pct is not None
-                        else None
-                    )
-                    final_command = dataclasses.replace(
-                        command,
-                        speed_deg_s=scaled_speed,
-                        speed_pct=scaled_pct,
-                    )
-                    logger.info(
-                        f"[{arm_name}] Motion scaled down by {effective_state.value} state ({command.speed_deg_s} -> {scaled_speed} deg/s)"
-                    )
-                elif isinstance(command, JogCommand):
-                    scaled_vel = command.velocity_deg_s * scale
-                    final_command = dataclasses.replace(
-                        command,
-                        velocity_deg_s=scaled_vel,
-                    )
+            # 5. Dispatch to Link
+            success = self._dispatch_to_link(arm_name, final_command)
 
-            # 4. Dispatch to Link
-            success = link.send(final_command)
-            if success:
-                if isinstance(final_command, MoveJointsCommand):
-                    if hasattr(link, "target_angles") and link.target_angles:
-                        self._commanded_targets[arm_name] = list(link.target_angles)[:6]
-                    else:
-                        self._commanded_targets[arm_name] = list(final_command.joint_angles_deg)[:6]
-                    self._arm_moving[arm_name] = True
-                elif isinstance(final_command, HomeCommand):
-                    if final_command.joint_id is not None and 1 <= final_command.joint_id <= 6:
-                        self._commanded_targets[arm_name][final_command.joint_id - 1] = 0.0
-                    else:
-                        self._commanded_targets[arm_name] = [0.0] * 6
-                    self._arm_moving[arm_name] = True
-
-            wire_text = encode_command(final_command).strip()
-            self.router.route(
-                StreamChannel.PROTOCOL,
-                "[TX]",
-                f"[{arm_name}] {wire_text}",
-                arm_name=arm_name,
-            )
-
-            # 5. Symmetric / Collaboration Propagation
+            # 6. Symmetric / Collaboration Propagation
             if success and not _is_mirror:
                 self._dispatch_collaborations(arm_name, final_command)
 
             return success, "Dispatched" if success else "Failed to send to link"
+
+    def submit_synchronized_commands(
+        self,
+        arm_commands: Dict[str, CommandType],
+    ) -> Dict[str, Tuple[bool, str]]:
+        """Evaluate and dispatch coordinated multi-arm commands with shared safety speed scaling.
+
+        Unlike sequential submit_command calls (where the first arm sees the second arm
+        stationary while the second sees the first already moving), this checks simultaneous
+        motion trajectories together and applies identical safety scaling to all valid arms.
+        """
+        if not arm_commands:
+            return {}
+        if len(arm_commands) == 1:
+            return {arm: self.submit_command(arm, cmd) for arm, cmd in arm_commands.items()}
+
+        with self._lock:
+            results: Dict[str, Tuple[bool, str]] = {}
+            valid_cmds: Dict[str, CommandType] = {}
+            targets: Dict[str, Optional[List[float]]] = {}
+
+            for arm_name, command in arm_commands.items():
+                valid, tgt, reason = self._resolve_checked_target(arm_name, command, require_connected=True)
+                if not valid:
+                    results[arm_name] = (False, reason)
+                else:
+                    valid_cmds[arm_name] = command
+                    targets[arm_name] = tgt
+
+            if not valid_cmds:
+                return results
+
+            # Handle immediate Ping / Stop first
+            active_motion_arms: List[str] = []
+            for arm_name, command in valid_cmds.items():
+                if isinstance(command, (PingCommand, StopCommand)):
+                    link = self._links[arm_name]
+                    link.send(command)
+                    if isinstance(command, StopCommand):
+                        self._arm_moving[arm_name] = False
+                        self._commanded_targets[arm_name] = list(getattr(link, "current_angles", [0.0] * 6))[:6]
+                    wire_text = encode_command(command).strip()
+                    self.router.route(
+                        StreamChannel.PROTOCOL,
+                        "[TX]",
+                        f"[{arm_name}] {wire_text}",
+                        arm_name=arm_name,
+                    )
+                    results[arm_name] = (True, "Executed")
+                else:
+                    active_motion_arms.append(arm_name)
+
+            if not active_motion_arms:
+                return results
+
+            # Simultaneous swept predictive guard across all moving arms in this batch
+            predicted_state: Optional[SafetyState] = None
+            predicted_dist: float = self._min_distance_mm
+            moving_with_targets = [a for a in active_motion_arms if targets.get(a) is not None]
+            if (
+                self._predictive_guard_enabled
+                and (self._pair_collision_predictor is not None or self._collision_predictor is not None)
+                and moving_with_targets
+            ):
+                start_qs: Dict[str, List[float]] = {}
+                max_delta = 0.0
+                for a in moving_with_targets:
+                    link = self._links[a]
+                    tgt_a = targets[a] or [0.0] * 6
+                    sq = list(getattr(link, "current_angles", tgt_a))[:6] if link.is_connected else list(tgt_a)
+                    while len(sq) < 6:
+                        sq.append(0.0)
+                    start_qs[a] = sq
+                    arm_delta = max(abs(tgt_a[i] - sq[i]) for i in range(6))
+                    if arm_delta > max_delta:
+                        max_delta = arm_delta
+
+                num_steps = max(5, min(20, int(math.ceil(max_delta / 10.0)))) if max_delta > 1e-4 else 1
+                steps = tuple(k / num_steps for k in range(1, num_steps + 1))
+                severity = {
+                    SafetyState.SAFE: 0,
+                    SafetyState.CLOSE: 1,
+                    SafetyState.SLOW: 1,
+                    SafetyState.DANGER: 2,
+                    SafetyState.STOP: 3,
+                }
+                worst_sev = -1
+                worst_state: Optional[SafetyState] = None
+                min_eval_dist = float("inf")
+
+                for t in steps:
+                    q_at_t = {
+                        a: [start_qs[a][i] + ((targets[a] or [0.0] * 6)[i] - start_qs[a][i]) * t for i in range(6)]
+                        for a in moving_with_targets
+                    }
+                    if self._pair_collision_predictor is not None and "arm_a" in q_at_t and "arm_b" in q_at_t:
+                        st, dist = self._pair_collision_predictor(q_at_t["arm_a"], q_at_t["arm_b"])
+                        if dist < min_eval_dist:
+                            min_eval_dist = dist
+                        sv = severity.get(st, 0)
+                        if sv > worst_sev:
+                            worst_sev = sv
+                            worst_state = st
+                    elif self._pair_collision_predictor is not None:
+                        for a in moving_with_targets:
+                            other = "arm_b" if a == "arm_a" else "arm_a"
+                            other_link = self._links.get(other)
+                            other_cur = list(getattr(other_link, "current_angles", [0.0] * 6))[:6] if other_link else [0.0] * 6
+                            while len(other_cur) < 6:
+                                other_cur.append(0.0)
+                            qa, qb = (q_at_t[a], other_cur) if a == "arm_a" else (other_cur, q_at_t[a])
+                            st, dist = self._pair_collision_predictor(qa, qb)
+                            if dist < min_eval_dist:
+                                min_eval_dist = dist
+                            sv = severity.get(st, 0)
+                            if sv > worst_sev:
+                                worst_sev = sv
+                                worst_state = st
+                    elif self._collision_predictor is not None:
+                        for a in moving_with_targets:
+                            st, dist = self._collision_predictor(a, q_at_t[a])
+                            if dist < min_eval_dist:
+                                min_eval_dist = dist
+                            sv = severity.get(st, 0)
+                            if sv > worst_sev:
+                                worst_sev = sv
+                                worst_state = st
+
+                if worst_state is not None:
+                    predicted_state = worst_state
+                    predicted_dist = min_eval_dist
+
+                if predicted_state == SafetyState.STOP and not self._collision_recovery_active:
+                    msg = (
+                        f"Command rejected by Predictive Guard: target or path would collide "
+                        f"(predicted air gap: {predicted_dist:.1f} mm)."
+                    )
+                    self.router.route(StreamChannel.SYSTEM_SAFETY, "[PREDICTIVE]", msg)
+                    for a in active_motion_arms:
+                        results[a] = (False, msg)
+                    return results
+
+            # Single shared safety speed scaling across all arms in the synchronized batch
+            effective_state = self._safety_state
+            if predicted_state in (SafetyState.CLOSE, SafetyState.DANGER) and effective_state == SafetyState.SAFE:
+                effective_state = predicted_state
+
+            dispatched: Dict[str, CommandType] = {}
+            for arm_name in active_motion_arms:
+                final_command = self._apply_safety_scaling(arm_name, valid_cmds[arm_name], effective_state)
+                success = self._dispatch_to_link(arm_name, final_command)
+                results[arm_name] = (success, "Dispatched" if success else "Failed to send to link")
+                if success:
+                    dispatched[arm_name] = final_command
+
+            # Propagate collaborations only for followers not explicitly commanded in this batch
+            for arm_name, final_command in dispatched.items():
+                for follower_arm, modes in list(self._collaboration_modes.items()):
+                    if follower_arm in arm_commands or follower_arm == arm_name:
+                        continue
+                    if modes.get("symmetric") == arm_name:
+                        self._dispatch_collaborations(arm_name, final_command)
+                        break
+
+            return results
 
     def enable_collaboration_mode(self, follower_arm: str, mode: str, leader_arm: str) -> None:
         """Enables a multi-arm collaboration mode (e.g. mode='symmetric', leader='arm_b')."""
@@ -943,9 +1244,22 @@ class CommandGate:
                 return False, f"Cannot home: Inter-arm collision STOP ({self._min_distance_mm:.1f} mm)."
 
             effective_speed = speed_pct if speed_pct is not None else 25.0
+            home_q = default_ready_angles(arm_name)
+            if 1 <= int(joint_id) <= 6:
+                idx = int(joint_id) - 1
+                link = self._links.get(arm_name)
+                cur = list(getattr(link, "current_angles", home_q))[:6] if link else list(home_q)
+                while len(cur) < 6:
+                    cur.append(0.0)
+                cur[idx] = home_q[idx]
+                targets = {int(joint_id): home_q[idx]}
+                angles = cur
+            else:
+                angles = list(home_q)
+                targets = {i: home_q[i - 1] for i in range(1, 7)}
             cmd = MoveJointsCommand(
-                joint_angles_deg=[0.0] * 6,
-                targets_dict={i: 0.0 for i in range(1, 7)},
+                joint_angles_deg=angles,
+                targets_dict=targets,
                 speed_pct=effective_speed,
                 speed_deg_s=effective_speed * 1.5,
                 quiet=False,

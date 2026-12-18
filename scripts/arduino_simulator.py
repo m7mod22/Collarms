@@ -33,7 +33,14 @@ import termios
 import threading
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from app.core.protocol import ErrorCode, FaultCode, _strip_crc, add_crc
 
 
 # Joint speed limits (deg/s) matching arms.yaml.template
@@ -59,9 +66,10 @@ class SimulatedArm:
     encoder_offsets: List[float] = field(default_factory=lambda: [0.0] * 6)
     encoder_noise_deg: float = 0.03
 
-    # Environment emulation (thermistors & currents)
+    # Environment emulation (thermistors, currents, cumulative lost steps)
     temperatures_c: List[float] = field(default_factory=lambda: [28.0 + random.uniform(-0.5, 0.5) for _ in range(6)])
     currents_ma: List[float] = field(default_factory=lambda: [180.0 + random.uniform(-10.0, 10.0) for _ in range(6)])
+    lost_steps: List[int] = field(default_factory=lambda: [0] * 6)
 
     # Trajectory timing
     move_seq: int = 0
@@ -77,6 +85,7 @@ class SimulatedArm:
     # Fault injection
     injected_fault_joint: Optional[int] = None
     injected_fault_type: Optional[str] = None  # "lost_steps", "overtemp", "overcurrent"
+    fault_code: int = 0
     fault_reason: str = ""
 
     # Telemetry sequence counters
@@ -154,6 +163,11 @@ class ArduinoSimulator:
         self.cleanup()
         sys.exit(0)
 
+    def send_frame(self, arm: SimulatedArm, seq: int, body: str) -> None:
+        """Transmit CRC-8 Protocol 2.1 device line to host application."""
+        # Device responses in Protocol 2.1 carry seq as positional field where applicable, ending in *CRC8
+        self.send_line(arm, add_crc(body))
+
     def send_line(self, arm: SimulatedArm, line: str) -> None:
         """Transmit ASCII line to host application."""
         if not line.endswith("\n"):
@@ -221,26 +235,42 @@ class ArduinoSimulator:
                 time.sleep(0.01)
 
     def _handle_command(self, arm: SimulatedArm, line: str) -> None:
-        tokens = line.split()
+        has_crc = "*" in line
+        body = _strip_crc(line.strip(), require_crc=has_crc)
+        if body is None:
+            self.send_frame(arm, 0, f"ERR 0 {ErrorCode.BAD_CRC.value} BAD_CRC")
+            return
+
+        tokens = body.split()
         if not tokens:
             return
 
+        frame_seq = 0
+        if tokens[0].startswith("#") and tokens[0][1:].isdigit():
+            frame_seq = int(tokens[0][1:])
+            tokens = tokens[1:]
+            if not tokens:
+                return
+
         verb = tokens[0].upper()
+        arg_tokens = tokens[1:]
+        seq = frame_seq
+        if frame_seq == 0 and arg_tokens and arg_tokens[0].isdigit() and verb in ("PING", "CLEAR_FAULT", "SET_ZERO", "CONFIG", "MOVE", "MOVE_Q"):
+            seq = int(arg_tokens[0])
+            arg_tokens = arg_tokens[1:]
 
         with arm.lock:
             # 1. Heartbeat PING
             if verb == "PING":
-                seq = tokens[1] if len(tokens) > 1 else "0"
                 arm.last_ping_time = time.time()
-                self.send_line(arm, f"PONG {seq}")
+                self.send_frame(arm, seq, f"PONG {seq}")
                 return
 
             # 2. Emergency STOP
             if verb == "STOP":
                 arm.state = "IDLE"
-                # Immediately hold current stepper position
                 arm.target_angles = list(arm.stepper_angles)
-                self.send_line(arm, "STOPPED")
+                self.send_frame(arm, seq, f"OK {seq} STOP")
                 return
 
             # 3. Clear Fault
@@ -248,15 +278,14 @@ class ArduinoSimulator:
                 arm.state = "IDLE"
                 arm.injected_fault_joint = None
                 arm.injected_fault_type = None
+                arm.fault_code = 0
                 arm.fault_reason = ""
-                seq = tokens[1] if len(tokens) > 1 else ""
-                self.send_line(arm, f"FAULT_CLEARED {seq}".strip())
+                self.send_frame(arm, seq, f"OK {seq} CLEAR_FAULT")
                 return
 
-            # 4. Calibration & Zero
+            # 4. Calibration & Zero / Firmware Configuration
             if verb == "SET_ZERO":
-                seq = tokens[1] if len(tokens) > 1 else "0"
-                joint_idx = int(tokens[2]) if len(tokens) > 2 else 0
+                joint_idx = int(arg_tokens[0]) if arg_tokens and arg_tokens[0].isdigit() else 0
                 if joint_idx == 0:
                     arm.stepper_angles = [0.0] * 6
                     arm.target_angles = [0.0] * 6
@@ -265,48 +294,61 @@ class ArduinoSimulator:
                     arm.stepper_angles[joint_idx - 1] = 0.0
                     arm.target_angles[joint_idx - 1] = 0.0
                     arm.encoder_offsets[joint_idx - 1] = 0.0
-                self.send_line(arm, f"ZERO_OK {seq}")
+                self.send_frame(arm, seq, f"OK {seq} SET_ZERO")
                 return
 
-            if verb == "CONFIG":
-                seq = tokens[1] if len(tokens) > 1 else "0"
-                self.send_line(arm, f"CONFIG_OK {seq}")
+            if verb in ("CFG", "CONFIG", "CFG_JOINT", "CFG_SYS", "CFG_DONE", "RELEASE", "ENGAGE", "SET_SPEED"):
+                self.send_frame(arm, seq, f"OK {seq} {verb}")
                 return
 
-            # 5. MoveJ Multi-Axis Motion: MOVE <seq> J1=.. J2=.. V=..
-            #    or MOVE_Q <seq> J1=.. V=.. (Expert mode quiet streaming)
+            # 5. MoveJ Multi-Axis Motion (Protocol 2.1 positional OR legacy J1=.. V=..)
             if verb in ("MOVE", "MOVE_Q"):
                 is_quiet = (verb == "MOVE_Q")
-                seq = int(tokens[1]) if len(tokens) > 1 and tokens[1].isdigit() else 0
+                speed_deg_s: Optional[float] = None
                 speed_pct = 50.0
 
-                # Check if in fault state
                 if arm.state == "FAULT":
-                    self.send_line(arm, f"FAULT {seq} J{arm.injected_fault_joint or 1} {arm.fault_reason or 'Active fault lock'}")
+                    self.send_frame(
+                        arm,
+                        seq,
+                        f"ERR {seq} {ErrorCode.FAULTED.value} FAULTED {arm.fault_reason or 'Fault locked'}",
+                    )
                     return
 
                 new_targets = list(arm.target_angles)
-                for t in tokens[2:]:
-                    if "=" in t:
-                        k, v = t.split("=", 1)
-                        k = k.upper()
+                if arg_tokens and "=" not in arg_tokens[0]:
+                    # Protocol 2.1: MOVE a1 a2 a3 a4 a5 a6 [speed_deg_s]
+                    for idx, val_str in enumerate(arg_tokens[:6]):
                         try:
-                            if k.startswith("J") and k[1:].isdigit():
-                                j_idx = int(k[1:]) - 1
-                                if 0 <= j_idx < 6:
-                                    new_targets[j_idx] = float(v)
-                            elif k == "V":
-                                speed_pct = max(1.0, min(100.0, float(v)))
+                            new_targets[idx] = float(val_str)
                         except ValueError:
                             pass
+                    if len(arg_tokens) > 6:
+                        try:
+                            speed_deg_s = max(1.0, float(arg_tokens[6]))
+                        except ValueError:
+                            pass
+                else:
+                    for t in arg_tokens:
+                        if "=" in t:
+                            k, v = t.split("=", 1)
+                            k = k.upper()
+                            try:
+                                if k.startswith("J") and k[1:].isdigit():
+                                    j_idx = int(k[1:]) - 1
+                                    if 0 <= j_idx < 6:
+                                        new_targets[j_idx] = float(v)
+                                elif k == "V":
+                                    speed_pct = max(1.0, min(100.0, float(v)))
+                            except ValueError:
+                                pass
 
-                # Calculate MoveJ coordinated timing
                 speed_factor = speed_pct / 100.0
-                max_time = 0.05  # minimum move duration
+                max_time = 0.05
                 for j in range(6):
                     dist = abs(new_targets[j] - arm.stepper_angles[j])
-                    max_speed = DEFAULT_MAX_SPEEDS[j] * speed_factor
-                    dur = dist / max_speed if max_speed > 0 else 0
+                    spd = speed_deg_s if speed_deg_s is not None else (DEFAULT_MAX_SPEEDS[j] * speed_factor)
+                    dur = dist / spd if spd > 0 else 0
                     if dur > max_time:
                         max_time = dur
 
@@ -317,33 +359,31 @@ class ArduinoSimulator:
                 arm.move_start_time = time.time()
                 arm.move_duration = max_time
                 arm.state = "MOVING"
-
-                # Immediately ACK move command
-                self.send_line(arm, f"ACK {seq}")
+                self.send_frame(arm, seq, f"OK {seq} MOVE")
                 return
 
-            # 6. Legacy/Simple Commands
             if verb == "HOME":
                 arm.start_angles = list(arm.stepper_angles)
                 arm.target_angles = [0.0] * 6
-                arm.move_seq = 0
+                arm.move_seq = seq
                 arm.is_quiet_move = False
                 arm.move_start_time = time.time()
-                arm.move_duration = 1.0
-                arm.state = "MOVING"
-                self.send_line(arm, "ACK 0")
+                arm.move_duration = 0.4
+                arm.state = "HOMING"
+                self.send_frame(arm, seq, f"OK {seq} HOME")
                 return
 
             if verb == "GRIPPER":
-                self.send_line(arm, "OK GRIPPER")
+                self.send_frame(arm, seq, f"OK {seq} GRIPPER")
                 return
 
             if verb == "GET_POS":
-                self._send_pos_packet(arm)
+                self._send_pos_packet(arm, seq=seq)
                 return
 
             if verb == "GET_STATUS":
-                self.send_line(arm, f"STATUS {arm.state} 0 Ready")
+                msg = arm.fault_reason or "Ready"
+                self.send_frame(arm, seq, f"STATUS {arm.state} {arm.fault_code} 63 0 {msg}")
                 return
 
     # --------------------------------------------------------------------------
@@ -358,13 +398,15 @@ class ArduinoSimulator:
                 now = time.time()
 
                 # Watchdog check: If moving and ping lost for >150ms -> fault
-                if arm.state == "MOVING" and (now - arm.last_ping_time) > arm.watchdog_timeout_s:
+                if arm.state in ("MOVING", "HOMING") and (now - arm.last_ping_time) > arm.watchdog_timeout_s:
                     arm.state = "FAULT"
+                    arm.fault_code = FaultCode.HEARTBEAT_TIMEOUT.value
                     arm.fault_reason = "Heartbeat timeout"
-                    self.send_line(arm, f"FAULT {arm.move_seq} J1 Heartbeat watchdog expired (>150ms)")
+                    self.send_frame(arm, 0, f"STATUS FAULT {arm.fault_code} 63 0 Heartbeat timeout")
+                    self.send_frame(arm, arm.move_seq, f"EVT FAULT {arm.fault_code} J1 Heartbeat watchdog expired (>150ms)")
                     continue
 
-                if arm.state == "MOVING":
+                if arm.state in ("MOVING", "HOMING"):
                     elapsed = now - arm.move_start_time
                     frac = min(1.0, elapsed / arm.move_duration) if arm.move_duration > 0 else 1.0
 
@@ -386,13 +428,18 @@ class ArduinoSimulator:
                         # Check for injected lost-steps fault
                         if arm.injected_fault_type == "lost_steps" and arm.injected_fault_joint:
                             fj = arm.injected_fault_joint
+                            arm.lost_steps[fj - 1] += 155
                             arm.state = "FAULT"
+                            arm.fault_code = FaultCode.LOST_STEPS.value
                             arm.fault_reason = f"LOST_STEPS joint {fj} err=3.5deg"
-                            self.send_line(arm, f"FAULT {arm.move_seq} J{fj} LOST_STEPS err=3.5deg")
+                            loss_str = " ".join(str(x) for x in arm.lost_steps)
+                            self.send_frame(arm, 0, f"LOSS {loss_str}")
+                            self.send_frame(arm, 0, f"STATUS FAULT {arm.fault_code} 63 0 {arm.fault_reason}")
+                            self.send_frame(arm, arm.move_seq, f"EVT FAULT {arm.fault_code} J{fj} LOST_STEPS err=3.5deg")
                         else:
                             arm.state = "IDLE"
                             if not arm.is_quiet_move:
-                                self.send_line(arm, f"ACHIEVED {arm.move_seq}")
+                                self.send_frame(arm, arm.move_seq, f"DONE {arm.move_seq}")
 
     # --------------------------------------------------------------------------
     # 50 Hz Position Telemetry Loop (POS s1..s6 e1..e6)
@@ -405,7 +452,7 @@ class ArduinoSimulator:
             with arm.lock:
                 self._send_pos_packet(arm)
 
-    def _send_pos_packet(self, arm: SimulatedArm) -> None:
+    def _send_pos_packet(self, arm: SimulatedArm, seq: int = 0) -> None:
         arm.pos_seq = (arm.pos_seq + 1) & 0xFFFF
         stepper_str = " ".join(f"{a:.2f}" for a in arm.stepper_angles)
 
@@ -423,21 +470,22 @@ class ArduinoSimulator:
             encoder_angles.append(quantized)
 
         encoder_str = " ".join(f"{a:.2f}" for a in encoder_angles)
-        self.send_line(arm, f"POS {arm.pos_seq} {stepper_str} {encoder_str}")
+        self.send_frame(arm, seq, f"POS {stepper_str} {encoder_str}")
 
     # --------------------------------------------------------------------------
     # 10 Hz Environmental Telemetry Loop (ENV t1..t6 c1..c6)
     # --------------------------------------------------------------------------
 
     def _arm_env_telemetry_loop(self, arm: SimulatedArm) -> None:
-        rate_s = 0.10  # 10 Hz
+        rate_s = 0.10  # 10 Hz ENV, 2 Hz LOSS
+        loss_ticks = 0
         while self.running and arm.running:
             time.sleep(rate_s)
             with arm.lock:
                 arm.env_seq = (arm.env_seq + 1) & 0xFFFF
 
                 # Thermistor heating & cooling model
-                is_active = (arm.state in ("MOVING", "SETTLING"))
+                is_active = (arm.state in ("MOVING", "HOMING", "SETTLING"))
                 for j in range(6):
                     target_temp = 38.0 if is_active else 28.0
                     if arm.injected_fault_type == "overtemp" and arm.injected_fault_joint == (j + 1):
@@ -447,18 +495,27 @@ class ArduinoSimulator:
                     arm.temperatures_c[j] += (target_temp - arm.temperatures_c[j]) * 0.05
                     arm.temperatures_c[j] += random.uniform(-0.1, 0.1)
 
-                # Ammeter current draw model
+                # 24V Ammeter current draw model (J2 = NEMA 23 TB6600 up to 4500 mA; J1,J3..J6 = DRV8825)
                 for j in range(6):
                     if arm.injected_fault_type == "overcurrent" and arm.injected_fault_joint == (j + 1):
-                        arm.currents_ma[j] = 2650.0 + random.uniform(-20, 20)
+                        oc_ma = 4600.0 if j == 1 else 2650.0
+                        arm.currents_ma[j] = oc_ma + random.uniform(-20, 20)
                     elif is_active:
-                        arm.currents_ma[j] = 850.0 + random.uniform(-40, 40)
+                        base_ma = 2950.0 if j == 1 else 850.0
+                        arm.currents_ma[j] = base_ma + random.uniform(-40, 40)
                     else:
-                        arm.currents_ma[j] = 180.0 + random.uniform(-10, 10)
+                        idle_ma = 1380.0 if j == 1 else 180.0
+                        arm.currents_ma[j] = idle_ma + random.uniform(-10, 10)
 
                 temp_str = " ".join(f"{t:.1f}" for t in arm.temperatures_c)
                 curr_str = " ".join(f"{c:.0f}" for c in arm.currents_ma)
-                self.send_line(arm, f"ENV {arm.env_seq} {temp_str} {curr_str}")
+                self.send_frame(arm, 0, f"ENV {temp_str} {curr_str}")
+
+                loss_ticks += 1
+                if loss_ticks >= 5:
+                    loss_ticks = 0
+                    loss_str = " ".join(str(x) for x in arm.lost_steps)
+                    self.send_frame(arm, 0, f"LOSS {loss_str}")
 
     # --------------------------------------------------------------------------
     # Interactive CLI for Debugging & Fault Injection

@@ -108,7 +108,6 @@ def test_delta_teleop_panel_controls_and_telemetry(qt_app):
             clutch_pressed=True,
             gripper_pressed=True,
             op_pressed=False,
-            seq=1,
         ),
     )
     grip_cmds = [c for c in links["arm_a"].sent if isinstance(c, GripperCommand)]
@@ -165,3 +164,50 @@ def test_delta_teleop_operation_history_drawer_and_persistence(qt_app):
     assert len(panel2.controller.operation_history) == 0
     assert panel2.history_table.rowCount() == 0
     assert "0 Operations" in panel2.history_toggle_btn.text()
+
+
+def test_delta_teleop_go_to_suturing_position(qt_app):
+    """Verify Go to Suturing Position button commands [0, -45, 110, 0, 20, 0] to enabled arms."""
+    from app.core.protocol import MoveJointsCommand
+
+    links = {"arm_a": MockArmLink("arm_a"), "arm_b": MockArmLink("arm_b")}
+    gate = CommandGate(arm_links=links)
+    mode = ManualJogMode(gate=gate, arm_links=links)
+    panel = mode.delta_teleop_panel
+
+    panel.suturing_pos_btn.click()
+
+    for arm_name in ("arm_a", "arm_b"):
+        moves = [c for c in links[arm_name].sent if isinstance(c, MoveJointsCommand)]
+        assert len(moves) == 1
+        assert moves[0].joint_angles_deg == [0.0, -45.0, 110.0, 0.0, 20.0, 0.0]
+        assert panel.arm_cards[arm_name].gate_label.text() == "Moving to Suturing Position"
+
+
+def test_delta_teleop_suturing_equal_speed_for_both_arms(qt_app):
+    """Verify Arm A and Arm B move at the exact same speed when going to suturing position."""
+    from app.core.arm_link import FakeArmLink
+    from app.core.kinematics import default_ready_angles
+    from app.core.ros_client import RosClientBridge
+
+    link_a = FakeArmLink("arm_a", initial_angles=default_ready_angles("arm_a"))
+    link_b = FakeArmLink("arm_b", initial_angles=default_ready_angles("arm_b"))
+    link_a.connect()
+    link_b.connect()
+    try:
+        links = {"arm_a": link_a, "arm_b": link_b}
+        gate = CommandGate(arm_links=links)
+        RosClientBridge(gate=gate, enable_ros=False)
+        mode = ManualJogMode(gate=gate, arm_links=links)
+        panel = mode.delta_teleop_panel
+
+        panel.suturing_pos_btn.click()
+
+        # Both arms must receive identical effective speed (neither arm outruns the other)
+        assert link_a.speed_deg_s == pytest.approx(link_b.speed_deg_s, abs=1e-6)
+        assert link_a.speed_scale == pytest.approx(link_b.speed_scale, abs=1e-6)
+        assert link_a.target_angles == [0.0, -45.0, 110.0, 0.0, 20.0, 0.0]
+        assert link_b.target_angles == [0.0, -45.0, 110.0, 0.0, 20.0, 0.0]
+    finally:
+        link_a.disconnect()
+        link_b.disconnect()

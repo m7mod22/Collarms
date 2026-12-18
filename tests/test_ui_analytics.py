@@ -6,8 +6,14 @@ from PySide6.QtWidgets import QApplication
 
 from app.core.arm_link import FakeArmLink
 from app.core.gate import CommandGate
-from app.core.telemetry import MotorHealthStatus, MotorTelemetrySample, SystemHealthStatus
-from app.ui.modes.analytics_mode import AnalyticsMode, JointDiagnosticCard
+from app.core.telemetry import (
+    MotorConditionTrend,
+    MotorHealthStatus,
+    MotorTelemetrySample,
+    SystemHealthStatus,
+    TelemetryManager,
+)
+from app.ui.modes.analytics_mode import AnalyticsMode, JointDiagnosisCard
 
 
 @pytest.fixture(scope="session")
@@ -29,53 +35,104 @@ def fake_context():
     return gate, links
 
 
-def test_analytics_mode_init(qapp, fake_context):
+def test_analytics_mode_init(qapp, fake_context, tmp_path):
     gate, links = fake_context
-    mode = AnalyticsMode(gate=gate, arm_links=links)
+    mgr = TelemetryManager(db_path=str(tmp_path / "analytics_init.db"))
+    try:
+        mode = AnalyticsMode(gate=gate, arm_links=links, telemetry_manager=mgr)
+        try:
+            assert len(mode.cards_a) == 6
+            assert len(mode.cards_b) == 6
+            assert mode.cards_a[1].lbl_model.text() == "NEMA 23 (15 kg.cm)"
+            assert mode.combo_period.count() == 5
+            assert mode.btn_compile_now.text() == "Compile Now"
+            assert mode.lbl_sys_status.text() in ("OPTIMAL", "OPERATIONAL")
+            assert "Last Compiled:" in mode.lbl_last_compiled.text()
+            assert mode.hourly_timer.interval() == 3_600_000
+            assert not hasattr(mode, "log_table")
+        finally:
+            mode.cleanup()
+    finally:
+        mgr.stop()
 
-    # 6 cards per arm = 12 cards total
-    assert len(mode.cards_a) == 6
-    assert len(mode.cards_b) == 6
 
-    # Verify initial health status
-    assert mode.lbl_sys_status.text() in ("OPTIMAL", "OPERATIONAL")
-    assert "Active Motors: 12/12" in mode.pill_motors.text()
-    assert mode.log_table.rowCount() >= 1
-
-
-def test_analytics_telemetry_and_health_rollup(qapp, fake_context):
+def test_analytics_period_compilation_and_shutdown(qapp, fake_context, tmp_path):
     gate, links = fake_context
-    mode = AnalyticsMode(gate=gate, arm_links=links)
+    mgr = TelemetryManager(db_path=str(tmp_path / "analytics_compile.db"))
+    try:
+        import time
+        now = time.time()
+        day_start = now - 86400.0
+        batch = []
+        for i in range(4):
+            batch.append(
+                MotorTelemetrySample(
+                    arm="arm_a",
+                    joint_id=1,
+                    target_deg=0.0,
+                    actual_deg=0.0,
+                    current_ma=700.0,
+                    temperature_c=33.0,
+                    lost_steps=0,
+                    timestamp=day_start + 300.0 + i * 300.0,
+                    is_real=True,
+                )
+            )
+            batch.append(
+                MotorTelemetrySample(
+                    arm="arm_a",
+                    joint_id=1,
+                    target_deg=0.0,
+                    actual_deg=0.0,
+                    current_ma=2150.0,
+                    temperature_c=69.0,
+                    lost_steps=10,
+                    timestamp=now - 3000.0 + i * 300.0,
+                    is_real=True,
+                )
+            )
+            # Stored simulation overtemp on Joint 2 must be ignored by diagnosis
+            batch.append(
+                MotorTelemetrySample(
+                    arm="arm_a",
+                    joint_id=2,
+                    target_deg=0.0,
+                    actual_deg=0.0,
+                    current_ma=4400.0,
+                    temperature_c=92.0,
+                    lost_steps=20,
+                    timestamp=now - 2400.0 + i * 300.0,
+                    is_real=False,
+                )
+            )
+        mgr.db.insert_raw_batch(batch)
 
-    # Simulate critical telemetry on Arm A Joint 1 (e.g. overtemperature 85°C)
-    sample_a = MotorTelemetrySample(
-        arm="arm_a",
-        joint_id=1,
-        target_deg=0.0,
-        actual_deg=0.0,
-        current_ma=500.0,
-        temperature_c=85.0,
-    )
-    mode._samples["arm_a"][0] = sample_a
-    mode.cards_a[0].update_sample(sample_a)
-    mode._refresh_summary()
+        mode = AnalyticsMode(gate=gate, arm_links=links, telemetry_manager=mgr)
+        try:
+            card_j1 = mode.cards_a[0]
+            assert card_j1.lbl_condition.text() == MotorConditionTrend.EXTREMELY_DEGRADING.value
+            assert card_j1.lbl_health.text() in ("POOR", "FAULTY")
+            assert card_j1.lbl_why.text().startswith("Why:")
 
-    # Per-joint and system health remain locked to PERFECT / OPTIMAL until custom equations are configured
-    assert mode.cards_a[0].lbl_health.text() == "PERFECT"
-    assert mode.lbl_sys_status.text() == "OPTIMAL"
-    assert mode.cards_a[0].val_temp.text() == "85.0 °C"
+            card_j2 = mode.cards_a[1]
+            assert card_j2.lbl_health.text() == MotorHealthStatus.PERFECT.value
+            assert card_j2.lbl_condition.text() == MotorConditionTrend.STABLE.value
+            assert "simulation ignored" in card_j2.lbl_metrics.text().lower()
 
+            # Switching period to 1 Week recompiles immediately and persists
+            idx_week = next(
+                i for i in range(mode.combo_period.count()) if mode.combo_period.itemData(i) == "1w"
+            )
+            mode.combo_period.setCurrentIndex(idx_week)
+            assert mode.latest_report.period_key == "1w"
+        finally:
+            mode.cleanup()
 
-def test_analytics_self_test_and_clear(qapp, fake_context):
-    gate, links = fake_context
-    mode = AnalyticsMode(gate=gate, arm_links=links)
-
-    initial_rows = mode.log_table.rowCount()
-    mode._run_self_test()
-    assert mode.log_table.rowCount() > initial_rows
-
-    mode._clear_log()
-    assert mode.log_table.rowCount() == 0
+        persisted = mgr.db.load_compiled_diagnosis()
+        assert len(persisted) == 12
+        assert persisted[0].period_key == "1w"
+    finally:
+        mgr.stop()
 
 
 def test_analytics_subtabs_and_historical_replay(qapp, fake_context, tmp_path):
@@ -109,7 +166,8 @@ def test_analytics_subtabs_and_historical_replay(qapp, fake_context, tmp_path):
         assert tab_names == ["Health & Diagnosis", "Historical Graphs"]
 
         hp = mode.historical_graphs_panel
-        assert hp.combo_info_type.count() == 3
+        assert hp.combo_info_type.count() == 4
+        assert "Lost Steps" in [hp.combo_info_type.itemText(i) for i in range(4)]
         assert len(hp.plots_a) == 6
         assert len(hp.plots_b) == 6
         assert hp.total_power_plot_a is not None

@@ -96,7 +96,7 @@ def test_no_qt_imports():
 def test_operation_timer_and_physical_op_button():
     _, _, teleop = _make_system()
     dk = DeltaKinematics(DeltaKinematicParams())
-    home_adcs = _make_adc_for_delta_pose(dk, [0.0, 0.0, -200.0])
+    home_adcs = _make_adc_for_delta_pose(dk, [0.0, 0.0, -340.0])
 
     # Idle initially
     assert teleop.session_active is False
@@ -141,7 +141,7 @@ def test_operation_timer_and_physical_op_button():
 def test_gripper_toggle_uses_custom_close_target():
     links, _, teleop = _make_system()
     dk = DeltaKinematics(DeltaKinematicParams())
-    home_adcs = _make_adc_for_delta_pose(dk, [0.0, 0.0, -200.0])
+    home_adcs = _make_adc_for_delta_pose(dk, [0.0, 0.0, -340.0])
 
     teleop.set_gripper_close_target("arm_a", 28)
     teleop.start_operation(now_s=1.0)
@@ -179,12 +179,12 @@ def test_delta_translation_and_roll_pitch_drive_arm_with_clutch_reanchor():
     teleop.set_speed_modifier(100.0)
     teleop.start_operation(now_s=0.0)
 
-    # 1. Anchor at pen home [0, 0, -200]
-    adcs_home = _make_adc_for_delta_pose(dk, [0.0, 0.0, -200.0], pitch_deg=0.0, roll_deg=0.0, scale_adc=512)
+    # 1. Anchor at pen home [0, 0, -340]
+    adcs_home = _make_adc_for_delta_pose(dk, [0.0, 0.0, -340.0], pitch_deg=0.0, roll_deg=0.0, scale_adc=512)
     teleop.on_controller_telemetry("arm_a", DeltaControllerResponse(raw_adc=adcs_home), now_s=0.02)
 
     # 2. Move pen +15 mm X, +10 mm Z and rotate pitch=+18 deg, roll=-25 deg over ~1.3s (65 ticks at 50 Hz)
-    adcs_moved = _make_adc_for_delta_pose(dk, [15.0, 0.0, -190.0], pitch_deg=18.0, roll_deg=-25.0, scale_adc=512)
+    adcs_moved = _make_adc_for_delta_pose(dk, [15.0, 0.0, -330.0], pitch_deg=18.0, roll_deg=-25.0, scale_adc=512)
     t = 0.04
     for _ in range(65):
         diag = teleop.on_controller_telemetry("arm_a", DeltaControllerResponse(raw_adc=adcs_moved), now_s=t)
@@ -204,7 +204,7 @@ def test_delta_translation_and_roll_pitch_drive_arm_with_clutch_reanchor():
 
     # 3. Engage Clutch and move pen away while held -> NO MoveJointsCommand dispatched
     sent_before_clutch = len(links["arm_a"].sent_commands)
-    adcs_clutch_move = _make_adc_for_delta_pose(dk, [-20.0, 15.0, -210.0], pitch_deg=-10.0, roll_deg=15.0)
+    adcs_clutch_move = _make_adc_for_delta_pose(dk, [-20.0, 15.0, -350.0], pitch_deg=-10.0, roll_deg=15.0)
     diag_paused = teleop.on_controller_telemetry(
         "arm_a",
         DeltaControllerResponse(raw_adc=adcs_clutch_move, clutch_pressed=True),
@@ -229,11 +229,11 @@ def test_estop_blocks_teleop_commands_through_gate():
     dk = DeltaKinematics(DeltaKinematicParams())
     teleop.start_operation(now_s=0.0)
 
-    adcs_home = _make_adc_for_delta_pose(dk, [0.0, 0.0, -200.0])
+    adcs_home = _make_adc_for_delta_pose(dk, [0.0, 0.0, -340.0])
     teleop.on_controller_telemetry("arm_a", DeltaControllerResponse(raw_adc=adcs_home), now_s=0.02)
 
     gate.trigger_estop()
-    adcs_move = _make_adc_for_delta_pose(dk, [20.0, 0.0, -185.0], pitch_deg=10.0, roll_deg=10.0)
+    adcs_move = _make_adc_for_delta_pose(dk, [20.0, 0.0, -325.0], pitch_deg=10.0, roll_deg=10.0)
     diag = teleop.on_controller_telemetry("arm_a", DeltaControllerResponse(raw_adc=adcs_move), now_s=0.05)
 
     assert "Blocked" in diag.gate_status

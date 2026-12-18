@@ -22,10 +22,12 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from app.core.gate import CommandGate, SafetyState
 from app.core.protocol import (
-    AchievedResponse,
-    FaultResponse,
+    ArmState,
+    DoneResponse,
+    ErrorResponse,
     GripperCommand,
     MoveJointsCommand,
+    StatusResponse,
     StopCommand,
 )
 
@@ -417,10 +419,24 @@ class ProgramRunner:
         self._state_listeners: List[RunnerCallback] = []
         self._highlight_listeners: List[CommandHighlightCallback] = []
         self._pending_achieved: Dict[str, Tuple[int, threading.Event]] = {}
+        self._link_listeners: Dict[str, Callable] = {}
+        self._bound_links: Dict[str, BaseArmLink] = {}
 
-        # Wire link response listener for hardware ACHIEVED acknowledgements
-        for arm_name, link in self.gate._links.items():
-            link.add_listener(lambda resp, a=arm_name: self._on_arm_response(a, resp))
+        # Wire link response listener for hardware DONE acknowledgements
+        self.rebind_links()
+
+    def rebind_links(self) -> None:
+        """Attach DONE/FAULT listeners to current CommandGate arm links."""
+        for arm_name, old_link in list(self._bound_links.items()):
+            old_cb = self._link_listeners.pop(arm_name, None)
+            if old_cb is not None and hasattr(old_link, "remove_listener"):
+                old_link.remove_listener(old_cb)
+        self._bound_links.clear()
+        for arm_name, link in list(self.gate._links.items()):
+            cb = lambda resp, a=arm_name: self._on_arm_response(a, resp)
+            self._link_listeners[arm_name] = cb
+            self._bound_links[arm_name] = link
+            link.add_listener(cb)
 
     def _on_arm_response(self, arm_name: str, resp: Any) -> None:
         with self._lock:
@@ -429,12 +445,15 @@ class ProgramRunner:
                 return
             target_seq, event = pending
 
-            if isinstance(resp, AchievedResponse):
+            if isinstance(resp, DoneResponse):
                 if resp.seq == target_seq or resp.seq == 0 or target_seq == 0:
                     event.set()
-            elif isinstance(resp, FaultResponse):
+            elif isinstance(resp, StatusResponse) and resp.state == ArmState.FAULT:
+                logger.error(f"[{arm_name}] Motion faulted ({resp.fault_code.name}): {resp.message}")
+                event.set()
+            elif isinstance(resp, ErrorResponse):
                 if resp.seq == target_seq or resp.seq == 0:
-                    logger.error(f"[{arm_name}] Motion faulted: {resp.reason}")
+                    logger.error(f"[{arm_name}] Command error {resp.error_code}: {resp.message}")
                     event.set()
 
     @property

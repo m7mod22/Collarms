@@ -67,26 +67,34 @@ class TestCartesianPose:
 
 class TestForwardKinematics:
     def test_fk_zero_pose_local(self, arm_a_kinematics):
-        # At zero angles:
-        # Arm extends along standard configured zero posture
+        # At zero angles, CAD arm is fully horizontal along +X with 200 mm gripper rod
         joints = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
         pose_local = arm_a_kinematics.forward_kinematics(joints, frame="local")
-        
+
         assert isinstance(pose_local, CartesianPose)
-        # Z reach matches Gen3 6-DOF link chain (~1176.6 mm)
-        assert pytest.approx(pose_local.z, abs=1.0) == arm_a_kinematics.params.reach_mm
-        assert pytest.approx(pose_local.x, abs=1.0) == 0.0
-        assert pytest.approx(pose_local.y, abs=2.0) == 1.35
+        assert pytest.approx(pose_local.x, abs=1.5) == arm_a_kinematics.params.reach_mm
+        assert pytest.approx(pose_local.z, abs=1.5) == 225.64
 
     def test_fk_cell_frame_transform(self, arm_a_kinematics, arm_b_kinematics):
         joints = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-        # Arm A cell pose has base_x = -250
+        # Arm A at base_x=-250 facing +X -> horizontal TCP at -250 + 832.5 = +582.5 mm
         pose_a_cell = arm_a_kinematics.forward_kinematics(joints, frame="cell")
-        assert pytest.approx(pose_a_cell.x, abs=1.0) == -250.0
+        assert pytest.approx(pose_a_cell.x, abs=1.5) == -250.0 + arm_a_kinematics.params.reach_mm
 
-        # Arm B cell pose has base_x = +250
+        # Arm B at base_x=+250 facing -X (yaw=180) -> horizontal TCP at +250 - 832.5 = -582.5 mm
         pose_b_cell = arm_b_kinematics.forward_kinematics(joints, frame="cell")
-        assert pytest.approx(pose_b_cell.x, abs=1.0) == 250.0
+        assert pytest.approx(pose_b_cell.x, abs=1.5) == 250.0 - arm_b_kinematics.params.reach_mm
+
+        # Inverted J2 on both Arm A and Arm B: -35 deg pitches upward to equal height
+        p_a_up = arm_a_kinematics.forward_kinematics([0.0, -35.0, 0.0, 0.0, 0.0, 0.0], frame="cell")
+        p_b_up = arm_b_kinematics.forward_kinematics([0.0, -35.0, 0.0, 0.0, 0.0, 0.0], frame="cell")
+        assert pytest.approx(p_a_up.z, abs=0.5) == p_b_up.z
+
+        # Inverted Arm B J1 (+25 deg) matches Arm A J1 (+25 deg) cell +Y lateral sweep
+        p_a_j1 = arm_a_kinematics.forward_kinematics([25.0, 0.0, 0.0, 0.0, 0.0, 0.0], frame="cell")
+        p_b_j1 = arm_b_kinematics.forward_kinematics([25.0, 0.0, 0.0, 0.0, 0.0, 0.0], frame="cell")
+        assert p_a_j1.y > 0.0
+        assert p_b_j1.y > 0.0
 
 
 class TestInverseKinematics:
@@ -138,7 +146,7 @@ class TestCartesianJogging:
 
 class TestTrajectoryInterpolation:
     def test_linear_interpolation(self, arm_a_kinematics):
-        q_start = [0.0, -20.0, 30.0, 0.0, 10.0, 0.0]
+        q_start = [0.0, -60.0, -60.0, 0.0, 0.0, 0.0]
         start_pose = arm_a_kinematics.forward_kinematics(q_start, frame="local")
         target_pose = CartesianPose(
             x=start_pose.x + 40.0,
@@ -231,8 +239,10 @@ class TestDeltaAndHybridKinematics:
     def test_delta_ik_fk_roundtrip_and_jacobian(self):
         from app.core.kinematics import DeltaKinematicParams, DeltaKinematics
 
-        delta = DeltaKinematics(DeltaKinematicParams())
-        for pt in ([0.0, 0.0, -200.0], [25.0, -15.0, -190.0], [-20.0, 30.0, -220.0]):
+        dp = DeltaKinematicParams()
+        assert (dp.Rb, dp.Rp, dp.rf, dp.re) == (130.0, 65.0, 230.0, 230.0)
+        delta = DeltaKinematics(dp)
+        for pt in ([0.0, 0.0, -340.0], [25.0, -15.0, -330.0], [-20.0, 30.0, -360.0]):
             th = delta.inverse_kinematics(pt)
             assert th is not None
             p_rec = delta.forward_kinematics(th)

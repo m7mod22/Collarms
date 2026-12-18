@@ -22,8 +22,9 @@ from typing import Dict, List, Optional
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, QTimer, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen
+from PySide6.QtGui import QBrush, QColor, QFont, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (
+    QButtonGroup,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -36,8 +37,15 @@ from PySide6.QtWidgets import (
 
 from app.core.arm_link import BaseArmLink
 from app.core.gate import CommandGate
-from app.core.kinematics import ArmKinematicParams, ArmKinematics, CartesianPose, JointPose
+from app.core.kinematics import (
+    ArmKinematicParams,
+    ArmKinematics,
+    CartesianPose,
+    JointPose,
+    default_ready_angles,
+)
 from app.core.ros_client import distance_between_segments
+from app.core.storage import get_storage
 from app.core.telemetry import MotorTelemetrySample
 
 logger = logging.getLogger(__name__)
@@ -55,12 +63,12 @@ except Exception as exc:
 
 LINK_MESH_FILES = [
     "base_link.STL",
-    "shoulder_link.STL",
-    "bicep_link.STL",
-    "forearm_link.STL",
-    "spherical_wrist_1_link.STL",
-    "spherical_wrist_2_link.STL",
-    "bracelet_no_vision_link.STL",
+    "LINK2.STL",
+    "LINK3.STL",
+    "LINK4.STL",
+    "LINK5.STL",
+    "LINK6.STL",
+    "LINK7.STL",
 ]
 
 
@@ -69,7 +77,7 @@ def get_mesh_directory() -> Path:
     d1 = proj_root / "ros2_ws" / "src" / "arm_description" / "meshes"
     if d1.is_dir():
         return d1
-    d2 = proj_root / "temp_dev" / "6_axis_arm"
+    d2 = proj_root / "test_dev" / "ARM" / "meshes"
     if d2.is_dir():
         return d2
     return d1
@@ -95,13 +103,13 @@ class PyVistaTwinViewport(QWidget):
         self.plotter = QtInteractor(self)
         layout.addWidget(self.plotter.interactor)
 
-        # Kinematics solvers (Mounts: Arm A at -600 mm, Arm B at +600 mm, facing each other)
-        self.kin_a = ArmKinematics(ArmKinematicParams(arm_name="arm_a", base_x=-600.0, base_yaw=0.0))
-        self.kin_b = ArmKinematics(ArmKinematicParams(arm_name="arm_b", base_x=600.0, base_yaw=180.0))
+        # Kinematics solvers (Mounts: Arm A at -500 mm, Arm B at +500 mm, facing each other)
+        self.kin_a = ArmKinematics(ArmKinematicParams(arm_name="arm_a", base_x=-500.0, base_yaw=0.0))
+        self.kin_b = ArmKinematics(ArmKinematicParams(arm_name="arm_b", base_x=500.0, base_yaw=180.0))
 
-        self.angles_a: List[float] = [0.0] * 6
-        self.angles_b: List[float] = [0.0] * 6
-        self.clearance_mm: float = 1200.0
+        self.angles_a: List[float] = default_ready_angles("arm_a")
+        self.angles_b: List[float] = default_ready_angles("arm_b")
+        self.clearance_mm: float = 800.0
         self.collision_status: str = "Far"
         self._dirty: bool = False
 
@@ -112,6 +120,26 @@ class PyVistaTwinViewport(QWidget):
         self._render_timer.setInterval(16)
         self._render_timer.timeout.connect(self._on_render_tick)
         self._render_timer.start()
+
+    @staticmethod
+    def _prepare_link_mesh(mesh_path: Path):
+        """Load an STL mesh in mm with feature-split normals and high-poly decimation for smooth FPS."""
+        m = pv.read(mesh_path)
+        m.scale([1000.0, 1000.0, 1000.0], inplace=True)
+        try:
+            m = m.clean().triangulate()
+            if getattr(m, "n_cells", 0) > 15000:
+                m = m.decimate(0.45)
+            m = m.compute_normals(
+                cell_normals=False,
+                point_normals=True,
+                split_vertices=True,
+                feature_angle=35.0,
+                consistent_normals=True,
+            )
+        except Exception:
+            pass
+        return m
 
     def _setup_3d_scene(self) -> None:
         """Initializes 3D workcell lighting, ground grid, pedestals, and robot STL meshes."""
@@ -129,11 +157,11 @@ class PyVistaTwinViewport(QWidget):
         )
         self.plotter.add_mesh(grid, style="wireframe", color="#1e293b", line_width=1, name="ground_grid")
 
-        # Mounting Pedestals (Arm A at -600 mm, Arm B at +600 mm)
-        cyl_a = pv.Cylinder(center=(-600, 0, 15), direction=(0, 0, 1), radius=60, height=30)
-        cyl_b = pv.Cylinder(center=(600, 0, 15), direction=(0, 0, 1), radius=60, height=30)
-        self.plotter.add_mesh(cyl_a, color="#1e3a8a", name="base_a")
-        self.plotter.add_mesh(cyl_b, color="#7c2d12", name="base_b")
+        # Mounting Pedestals (Arm A at -500 mm, Arm B at +500 mm)
+        cyl_a = pv.Cylinder(center=(-500, 0, 15), direction=(0, 0, 1), radius=70, height=30, resolution=32)
+        cyl_b = pv.Cylinder(center=(500, 0, 15), direction=(0, 0, 1), radius=70, height=30, resolution=32)
+        self.plotter.add_mesh(cyl_a, color="#1e3a8a", smooth_shading=True, name="base_a")
+        self.plotter.add_mesh(cyl_b, color="#7c2d12", smooth_shading=True, name="base_b")
 
         # Compute initial transforms
         tfs_a = [self.kin_a.params.base_matrix() @ t for t in self.kin_a.forward_kinematics_transforms(self.angles_a)]
@@ -142,30 +170,59 @@ class PyVistaTwinViewport(QWidget):
         mesh_dir = get_mesh_directory()
         self.actors_a: List[any] = []
         self.actors_b: List[any] = []
+        self.gripper_actor_a = None
+        self.gripper_actor_b = None
         self.has_mesh_actors = False
 
         try:
-            # Instantiate 3D STL meshes for Arm A (Blue tones)
-            for i, fn in enumerate(LINK_MESH_FILES):
-                mesh_path = mesh_dir / fn
-                if mesh_path.is_file():
-                    m = pv.read(mesh_path)
-                    m.scale([1000.0, 1000.0, 1000.0], inplace=True)
-                    link_color = "#38bdf8" if i % 2 == 0 else "#60a5fa"
-                    act = self.plotter.add_mesh(m, color=link_color, smooth_shading=True, name=f"arm_a_link_{i}")
-                    act.user_matrix = tfs_a[i]
-                    self.actors_a.append(act)
+            # Load and optimize each STL once, then share geometry buffers across Arm A & Arm B
+            prepared_meshes = [
+                self._prepare_link_mesh(mesh_dir / fn) if (mesh_dir / fn).is_file() else None
+                for fn in LINK_MESH_FILES
+            ]
+            for arm_prefix, palette, tfs, actor_list in (
+                ("arm_a", ("#38bdf8", "#60a5fa"), tfs_a, self.actors_a),
+                ("arm_b", ("#fb923c", "#f97316"), tfs_b, self.actors_b),
+            ):
+                for i, base_mesh in enumerate(prepared_meshes):
+                    if base_mesh is None:
+                        continue
+                    link_color = palette[i % 2]
+                    m = base_mesh.copy(deep=False)
+                    act = self.plotter.add_mesh(
+                        m,
+                        color=link_color,
+                        smooth_shading=True,
+                        specular=0.22,
+                        specular_power=24.0,
+                        diffuse=0.85,
+                        ambient=0.22,
+                        name=f"{arm_prefix}_link_{i}",
+                    )
+                    act.user_matrix = tfs[i]
+                    actor_list.append(act)
 
-            # Instantiate 3D STL meshes for Arm B (Orange tones)
-            for i, fn in enumerate(LINK_MESH_FILES):
-                mesh_path = mesh_dir / fn
-                if mesh_path.is_file():
-                    m = pv.read(mesh_path)
-                    m.scale([1000.0, 1000.0, 1000.0], inplace=True)
-                    link_color = "#fb923c" if i % 2 == 0 else "#f97316"
-                    act = self.plotter.add_mesh(m, color=link_color, smooth_shading=True, name=f"arm_b_link_{i}")
-                    act.user_matrix = tfs_b[i]
-                    self.actors_b.append(act)
+            # 200 mm Gripper Rod Placeholders on wrist flange (tfs[7] has +Z pointing forward along J6)
+            rod_base = pv.Cylinder(center=(0, 0, 100), direction=(0, 0, 1), radius=10, height=200, resolution=24)
+            self.gripper_actor_a = self.plotter.add_mesh(
+                rod_base.copy(deep=False),
+                color="#cbd5e1",
+                smooth_shading=True,
+                specular=0.35,
+                specular_power=30.0,
+                name="arm_a_gripper_rod",
+            )
+            self.gripper_actor_a.user_matrix = tfs_a[7]
+
+            self.gripper_actor_b = self.plotter.add_mesh(
+                rod_base.copy(deep=False),
+                color="#cbd5e1",
+                smooth_shading=True,
+                specular=0.35,
+                specular_power=30.0,
+                name="arm_b_gripper_rod",
+            )
+            self.gripper_actor_b.user_matrix = tfs_b[7]
 
             if len(self.actors_a) == len(LINK_MESH_FILES) and len(self.actors_b) == len(LINK_MESH_FILES):
                 self.has_mesh_actors = True
@@ -194,10 +251,10 @@ class PyVistaTwinViewport(QWidget):
         self.mesh_clearance = pv.PolyData(pts_c, lines=lines_c)
         self.actor_clearance = self.plotter.add_mesh(self.mesh_clearance, color="#48bb78", line_width=4, render_lines_as_tubes=True, name="clearance_line")
 
-        # Camera position showing complete workcell without clipping
+        # Camera position showing complete 1000 mm dual-arm workcell cleanly
         self.plotter.camera_position = [
-            (0.0, -3200.0, 1200.0),  # Eye
-            (0.0, 0.0, 550.0),       # Focal point
+            (0.0, -2500.0, 1050.0),  # Eye
+            (0.0, 0.0, 350.0),       # Focal point
             (0.0, 0.0, 1.0),         # View up
         ]
 
@@ -231,6 +288,10 @@ class PyVistaTwinViewport(QWidget):
                     act.user_matrix = tfs_a[i]
                 for i, act in enumerate(self.actors_b):
                     act.user_matrix = tfs_b[i]
+                if getattr(self, "gripper_actor_a", None) is not None and len(tfs_a) > 7:
+                    self.gripper_actor_a.user_matrix = tfs_a[7]
+                if getattr(self, "gripper_actor_b", None) is not None and len(tfs_b) > 7:
+                    self.gripper_actor_b.user_matrix = tfs_b[7]
             elif hasattr(self, "mesh_a") and hasattr(self, "mesh_b"):
                 self.mesh_a.points = pts_a
                 self.mesh_b.points = pts_b
@@ -303,12 +364,12 @@ class TwinCanvas(QWidget):
         self.setMinimumSize(320, 260)
         self.setStyleSheet("background-color: #0b0f19; border: 1px solid #1a202c; border-radius: 6px;")
 
-        self.kin_a = ArmKinematics(ArmKinematicParams(arm_name="arm_a", base_x=-600.0, base_yaw=0.0))
-        self.kin_b = ArmKinematics(ArmKinematicParams(arm_name="arm_b", base_x=600.0, base_yaw=180.0))
+        self.kin_a = ArmKinematics(ArmKinematicParams(arm_name="arm_a", base_x=-500.0, base_yaw=0.0))
+        self.kin_b = ArmKinematics(ArmKinematicParams(arm_name="arm_b", base_x=500.0, base_yaw=180.0))
 
-        self.angles_a = [0.0] * 6
-        self.angles_b = [0.0] * 6
-        self.clearance_mm = 1200.0
+        self.angles_a = default_ready_angles("arm_a")
+        self.angles_b = default_ready_angles("arm_b")
+        self.clearance_mm = 800.0
         self.collision_status = "Far"
         self._recompute_clearance()
 
@@ -464,10 +525,148 @@ class TwinCanvas(QWidget):
         return p4
 
 
+class CameraFeedWidget(QWidget):
+    """Live camera viewport toggled inside TwinViewWidget using QtMultimedia."""
+
+    def __init__(self, camera_port: str = "/dev/video0", parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.camera_port: str = str(camera_port or "/dev/video0").strip()
+        self.is_streaming: bool = False
+        self._camera = None
+        self._capture_session = None
+        self._video_widget = None
+
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.setMinimumSize(320, 260)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+
+        self._inner_stack = QStackedWidget(self)
+        self._status_lbl = QLabel(f"Camera Ready ({self.camera_port})")
+        self._status_lbl.setAlignment(Qt.AlignCenter)
+        self._status_lbl.setWordWrap(True)
+        self._status_lbl.setStyleSheet(
+            "background-color: #0d1017; color: #90cdf4; font-size: 13px; font-weight: 700; "
+            "border: 1px solid #2d3748; border-radius: 6px; padding: 16px;"
+        )
+        self._inner_stack.addWidget(self._status_lbl)
+        layout.addWidget(self._inner_stack)
+
+    def _show_status(self, message: str, is_error: bool = False) -> None:
+        color = "#feb2b2" if is_error else "#90cdf4"
+        self._status_lbl.setText(message)
+        self._status_lbl.setStyleSheet(
+            f"background-color: #0d1017; color: {color}; font-size: 13px; font-weight: 700; "
+            "border: 1px solid #2d3748; border-radius: 6px; padding: 16px;"
+        )
+        self._inner_stack.setCurrentIndex(0)
+
+    def set_camera_port(self, port: str) -> None:
+        cleaned = str(port or "/dev/video0").strip()
+        if cleaned == self.camera_port:
+            return
+        self.camera_port = cleaned
+        if self.is_streaming:
+            self.start_camera()
+        else:
+            self._show_status(f"Camera Standby ({self.camera_port})")
+
+    @staticmethod
+    def _match_camera_device(devices: list, target_port: str):
+        norm = str(target_port or "").strip()
+        if norm.isdigit():
+            norm = f"/dev/video{norm}"
+        for dev in devices:
+            try:
+                dev_id = bytes(dev.id()).decode("utf-8", errors="ignore").strip()
+            except Exception:
+                dev_id = ""
+            if dev_id == norm or norm in dev.description():
+                return dev
+        return None
+
+    def start_camera(self) -> bool:
+        """Start streaming from the configured camera device (safe fallback if unavailable)."""
+        self.stop_camera()
+        self.is_streaming = True
+
+        if os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+            self._show_status(f"Camera Feed Active (headless/offscreen): {self.camera_port}")
+            return False
+
+        try:
+            from PySide6.QtMultimedia import QCamera, QMediaCaptureSession, QMediaDevices
+            from PySide6.QtMultimediaWidgets import QVideoWidget
+        except Exception as exc:
+            self._show_status(f"Camera backend unavailable ({self.camera_port}): {exc}", is_error=True)
+            return False
+
+        try:
+            devices = list(QMediaDevices.videoInputs())
+            matched = self._match_camera_device(devices, self.camera_port)
+            if matched is None:
+                avail = ", ".join(
+                    bytes(d.id()).decode("utf-8", errors="ignore") for d in devices
+                ) or "none detected"
+                self._show_status(
+                    f"Camera device not found: {self.camera_port}\n"
+                    f"Detected cameras: {avail}\n"
+                    "Update Camera Port in Options if needed.",
+                    is_error=True,
+                )
+                return False
+
+            if self._video_widget is None:
+                self._video_widget = QVideoWidget(self)
+                self._inner_stack.addWidget(self._video_widget)
+
+            cam = QCamera(matched, self)
+            session = QMediaCaptureSession(self)
+            session.setCamera(cam)
+            session.setVideoOutput(self._video_widget)
+
+            def _on_cam_error(err, err_str: str) -> None:
+                logger.warning(f"Camera error on {self.camera_port}: {err} {err_str}")
+                self._show_status(f"Camera Error ({self.camera_port}): {err_str}", is_error=True)
+
+            cam.errorOccurred.connect(_on_cam_error)
+            self._camera = cam
+            self._capture_session = session
+            self._inner_stack.setCurrentWidget(self._video_widget)
+            cam.start()
+            return True
+        except Exception as exc:
+            logger.warning(f"Failed starting camera {self.camera_port}: {exc}")
+            self._show_status(f"Failed to open camera {self.camera_port}: {exc}", is_error=True)
+            return False
+
+    def stop_camera(self) -> None:
+        self.is_streaming = False
+        if self._camera is not None:
+            try:
+                self._camera.stop()
+                self._camera.deleteLater()
+            except Exception:
+                pass
+            self._camera = None
+        if self._capture_session is not None:
+            try:
+                self._capture_session.setCamera(None)
+                self._capture_session.setVideoOutput(None)
+                self._capture_session.deleteLater()
+            except Exception:
+                pass
+            self._capture_session = None
+        self._show_status(f"Camera Standby ({self.camera_port})")
+
+
 class TwinViewWidget(QWidget):
     """High-level ROS2 3D digital twin container widget."""
 
     workspace_state_changed = Signal(bool)
+    camera_fullscreen_changed = Signal(bool)
 
     def __init__(
         self,
@@ -481,6 +680,8 @@ class TwinViewWidget(QWidget):
         self._rviz_process: Optional[subprocess.Popen] = None
         self._ext_rviz_process: Optional[subprocess.Popen] = None
         self._log_file: Optional[object] = None
+        self._camera_fullscreen: bool = False
+        self._standalone_prev_maximized: bool = False
 
         self._build_ui()
 
@@ -503,7 +704,7 @@ class TwinViewWidget(QWidget):
         # Header bar
         header = QHBoxLayout()
         header.setContentsMargins(2, 0, 2, 0)
-        header.setSpacing(8)
+        header.setSpacing(6)
 
         lbl_title = QLabel("ROS2 3D Digital Twin")
         lbl_title.setStyleSheet("font-weight: 800; font-size: 13px; color: #63b3ed;")
@@ -512,6 +713,41 @@ class TwinViewWidget(QWidget):
         self.lbl_status = QLabel("● Workspace Offline")
         self.lbl_status.setStyleSheet("color: #a0aec0; font-weight: 700; font-size: 11px;")
         header.addWidget(self.lbl_status)
+
+        # Toggle between 3D Robot Twin and Live Camera Feed
+        self.btn_view_robot = QPushButton("Robot")
+        self.btn_view_robot.setCheckable(True)
+        self.btn_view_robot.setChecked(True)
+        self.btn_view_robot.setToolTip("Show 3D Digital Twin Robot View")
+        self.btn_view_robot.clicked.connect(lambda: self.set_camera_mode(False))
+
+        self.btn_view_camera = QPushButton("Camera")
+        self.btn_view_camera.setCheckable(True)
+        self.btn_view_camera.setChecked(False)
+        self.btn_view_camera.setToolTip("Toggle to Live Camera Feed (configure device port in Options)")
+        self.btn_view_camera.clicked.connect(lambda: self.set_camera_mode(True))
+
+        self._robot_cam_grp = QButtonGroup(self)
+        self._robot_cam_grp.setExclusive(True)
+        self._robot_cam_grp.addButton(self.btn_view_robot)
+        self._robot_cam_grp.addButton(self.btn_view_camera)
+        header.addWidget(self.btn_view_robot)
+        header.addWidget(self.btn_view_camera)
+
+        self.btn_camera_fullscreen = QPushButton("Maximize")
+        self.btn_camera_fullscreen.setCheckable(True)
+        self.btn_camera_fullscreen.setChecked(False)
+        self.btn_camera_fullscreen.setToolTip("Maximize Camera view to full screen (Esc to minimize)")
+        self.btn_camera_fullscreen.setStyleSheet(
+            "padding: 4px 10px; font-size: 11px; background-color: #2d3748; color: #cbd5e0; font-weight: 700; border-radius: 4px;"
+        )
+        self.btn_camera_fullscreen.clicked.connect(lambda checked: self.set_camera_fullscreen(checked))
+        self.btn_camera_fullscreen.setVisible(False)
+        header.addWidget(self.btn_camera_fullscreen)
+
+        self._esc_fullscreen_shortcut = QShortcut(QKeySequence(Qt.Key_Escape), self)
+        self._esc_fullscreen_shortcut.setContext(Qt.WindowShortcut)
+        self._esc_fullscreen_shortcut.activated.connect(self._on_escape_fullscreen)
 
         header.addStretch()
 
@@ -549,7 +785,7 @@ class TwinViewWidget(QWidget):
 
         layout.addLayout(header)
 
-        # Stacked Views (0: 3D Viewport, 1: 2D Blueprint Canvas)
+        # Stacked Views (0: 3D Viewport, 1: 2D Blueprint Canvas, 2: Live Camera Feed)
         self.stack = QStackedWidget(self)
 
         # 3D Viewport
@@ -563,13 +799,23 @@ class TwinViewWidget(QWidget):
         self.canvas_2d = TwinCanvas(self)
         self.stack.addWidget(self.canvas_2d)
 
+        # Live Camera View
+        try:
+            cam_port = str(get_storage().load_options().get("camera_port", "/dev/video0"))
+        except Exception:
+            cam_port = "/dev/video0"
+        self.camera_view = CameraFeedWidget(camera_port=cam_port, parent=self)
+        self.stack.addWidget(self.camera_view)
+
         layout.addWidget(self.stack)
 
-        # Default: 3D Viewport
+        # Default: 3D Robot Viewport
         self.stack.setCurrentIndex(0)
+        self._update_robot_camera_buttons(camera_active=False)
 
         # Footer Readout Bar
-        footer = QVBoxLayout()
+        self.footer_bar = QWidget(self)
+        footer = QVBoxLayout(self.footer_bar)
         footer.setContentsMargins(6, 2, 6, 2)
         footer.setSpacing(2)
 
@@ -585,7 +831,105 @@ class TwinViewWidget(QWidget):
         row_ee.addWidget(self.lbl_pose_b)
 
         footer.addLayout(row_ee)
-        layout.addLayout(footer)
+        layout.addWidget(self.footer_bar)
+
+    def _update_robot_camera_buttons(self, camera_active: bool) -> None:
+        active_css = "padding: 4px 10px; font-size: 11px; background-color: #2b6cb0; color: #ffffff; font-weight: 700; border-radius: 4px;"
+        idle_css = "padding: 4px 10px; font-size: 11px; background-color: #2d3748; color: #cbd5e0; font-weight: 600; border-radius: 4px;"
+        self.btn_view_robot.setChecked(not camera_active)
+        self.btn_view_camera.setChecked(camera_active)
+        self.btn_view_robot.setStyleSheet(idle_css if camera_active else active_css)
+        self.btn_view_camera.setStyleSheet(active_css if camera_active else idle_css)
+        self.btn_camera_fullscreen.setVisible(camera_active)
+        self._update_camera_fullscreen_button(self._camera_fullscreen)
+
+    def _update_camera_fullscreen_button(self, maximized: bool) -> None:
+        self.btn_camera_fullscreen.blockSignals(True)
+        self.btn_camera_fullscreen.setChecked(maximized)
+        self.btn_camera_fullscreen.blockSignals(False)
+        if maximized:
+            self.btn_camera_fullscreen.setText("Minimize")
+            self.btn_camera_fullscreen.setToolTip("Minimize Camera view back to normal layout (Esc)")
+            self.btn_camera_fullscreen.setStyleSheet(
+                "padding: 4px 10px; font-size: 11px; background-color: #2f855a; color: #ffffff; font-weight: 700; border-radius: 4px;"
+            )
+        else:
+            self.btn_camera_fullscreen.setText("Maximize")
+            self.btn_camera_fullscreen.setToolTip("Maximize Camera view to full screen (Esc to minimize)")
+            self.btn_camera_fullscreen.setStyleSheet(
+                "padding: 4px 10px; font-size: 11px; background-color: #2d3748; color: #cbd5e0; font-weight: 700; border-radius: 4px;"
+            )
+
+    def is_camera_mode(self) -> bool:
+        return self.stack.currentIndex() == 2
+
+    def is_camera_fullscreen(self) -> bool:
+        return bool(self._camera_fullscreen)
+
+    def set_camera_fullscreen(self, enabled: bool) -> None:
+        """Maximize or minimize the live camera viewport to/from full screen."""
+        target = bool(enabled)
+        if target and not self.is_camera_mode():
+            self.set_camera_mode(True)
+        if target == self._camera_fullscreen:
+            return
+
+        self._camera_fullscreen = target
+        self._update_camera_fullscreen_button(target)
+
+        # Free maximum screen area in fullscreen while preserving Robot/Camera/Minimize controls
+        if hasattr(self, "footer_bar"):
+            self.footer_bar.setVisible(not target)
+        if hasattr(self, "btn_ext_rviz"):
+            self.btn_ext_rviz.setVisible(not target)
+        if hasattr(self, "btn_rviz"):
+            self.btn_rviz.setVisible(not target)
+        if self.layout() is not None:
+            self.layout().setContentsMargins(0, 0, 0, 0) if target else self.layout().setContentsMargins(4, 4, 4, 4)
+
+        if self.window() is self:
+            if target:
+                self._standalone_prev_maximized = self.isMaximized()
+                self.showFullScreen()
+            else:
+                if self._standalone_prev_maximized:
+                    self.showMaximized()
+                else:
+                    self.showNormal()
+
+        self.camera_fullscreen_changed.emit(target)
+
+    def toggle_camera_fullscreen(self) -> bool:
+        """Flip camera full-screen state and return the new state."""
+        self.set_camera_fullscreen(not self._camera_fullscreen)
+        return self._camera_fullscreen
+
+    def _on_escape_fullscreen(self) -> None:
+        if self._camera_fullscreen:
+            self.set_camera_fullscreen(False)
+
+    def set_camera_mode(self, enabled: bool) -> None:
+        """Toggle between the 3D robot digital twin (False) and live camera view (True)."""
+        if enabled:
+            self.stack.setCurrentIndex(2)
+            self._update_robot_camera_buttons(camera_active=True)
+            self.camera_view.start_camera()
+        else:
+            if self._camera_fullscreen:
+                self.set_camera_fullscreen(False)
+            self.camera_view.stop_camera()
+            self.stack.setCurrentIndex(0)
+            self._update_robot_camera_buttons(camera_active=False)
+
+    def toggle_camera_view(self) -> bool:
+        """Flip between Robot 3D view and Camera view; returns True if Camera view is now active."""
+        next_state = not self.is_camera_mode()
+        self.set_camera_mode(next_state)
+        return next_state
+
+    def set_camera_port(self, port: str) -> None:
+        """Update the camera device path used by the Camera View."""
+        self.camera_view.set_camera_port(port)
 
     def _set_view_mode(self, mode: str) -> None:
         """Switch between 3D View and 2D Canvas."""
@@ -773,7 +1117,9 @@ class TwinViewWidget(QWidget):
             logger.error(f"Failed to launch external RViz2: {exc}")
 
     def closeEvent(self, event) -> None:
-        """Stops poll timer and terminates ROS 2 workspace processes on widget close."""
+        """Stops poll timer, camera stream, and ROS 2 workspace processes on widget close."""
+        if hasattr(self, "camera_view") and self.camera_view is not None:
+            self.camera_view.stop_camera()
         if hasattr(self, "_poll_timer") and self._poll_timer is not None:
             self._poll_timer.stop()
         self._stop_workspace()

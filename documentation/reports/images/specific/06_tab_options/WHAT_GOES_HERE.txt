@@ -1,0 +1,17 @@
+Drop images for: specific/06_tab_options.md (and .doc)
+============================================================
+
+Suggested filenames (any clear image name works if you only have 1-2 photos,
+or use these exact names for instant automatic placement):
+
+1. tab_06_options_show_hide.png
+   What to capture: Screenshot of Options → Show & Hide showing the 3D twin toggle, terminal radio options, Teach layout controls, and Reset button.
+   Caption: Figure 1 — Show & Hide sub-tab letting operators customize panel visibility and terminal density for control or presentation.
+
+2. tab_06_options_safety.png
+   What to capture: Screenshot of Options → Safety Options displaying the Predictive Collision Guard checkbox alongside Expert Mode and its three indented capability toggles.
+   Caption: Figure 2 — Safety Options sub-tab providing granular control over predictive checks and Expert Mode capabilities.
+
+3. tab_06_options_hardware.png
+   What to capture: Screenshot of Options → Hardware & Ports showing the Simulation vs. Real Operation toggle, color-coded connection status, and Arm A / Arm B / Camera port selectors.
+   Caption: Figure 3 — Hardware & Ports sub-tab enforcing explicit Simulation vs. Real Operation selection with Protocol 2.1 verification.

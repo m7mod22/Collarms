@@ -1,0 +1,9 @@
+Drop images for: specific/09_protocol_2_1_and_serial_links.md (and .doc)
+============================================================
+
+Suggested filenames (any clear image name works if you only have 1-2 photos,
+or use these exact names for instant automatic placement):
+
+1. sub_09_protocol_terminal_capture.png
+   What to capture: Screenshot of the bottom Quad Terminal showing real Protocol 2.1 TX/RX packets (#seq MOVE, POS, ENV, PONG, *XX CRC-8 checksums).
+   Caption: Figure 1 — Live Protocol 2.1 frames with sequence numbers and CRC-8 checksums captured inside the Quad Terminal.

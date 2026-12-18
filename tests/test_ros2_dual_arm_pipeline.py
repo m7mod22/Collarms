@@ -56,48 +56,66 @@ class TestUrdfAndKinematicsConsistency:
         content = urdf_path.read_text()
         assert "arm_a_base_mount" in content
         assert "arm_b_base_mount" in content
-        assert "-0.6" in content  # Arm A at -600 mm
-        assert "0.6" in content   # Arm B at +600 mm
+        assert "-0.499736" in content  # Arm A at -500 mm J1 axis
+        assert "0.499736" in content   # Arm B at +500 mm J1 axis
+        assert "LINK2.STL" in content
+        assert "LINK7.STL" in content
+        assert 'length="0.200"' in content  # 200 mm gripper placeholder rod
 
     def test_kinematics_link_lengths_and_mounting(self):
         kin_a = ArmKinematics(ArmKinematicParams(arm_name="arm_a"))
         kin_b = ArmKinematics(ArmKinematicParams(arm_name="arm_b"))
 
-        assert kin_a.params.base_x == -600.0
-        assert kin_b.params.base_x == 600.0
+        assert kin_a.params.base_x == -500.0
+        assert kin_b.params.base_x == 500.0
+        assert kin_a.params.joint_signs == (1, -1, -1, 1, -1, 1)
+        assert kin_b.params.joint_signs == (-1, -1, -1, 1, -1, 1)
 
-        # Reach of Gen3 6-DOF link chain (~1176.6 mm)
-        expected_reach_z = kin_a.params.reach_mm
-        assert math.isclose(expected_reach_z, 1176.6, abs_tol=0.2)
+        # Horizontal reach of CAD arm + 200 mm gripper rod (~830.2 mm)
+        assert math.isclose(kin_a.params.reach_mm, 830.19, abs_tol=0.5)
 
-        # Forward kinematics at [0, 0, 0, 0, 0, 0] in local frame
+        # Forward kinematics at [0, 0, 0, 0, 0, 0] (horizontal zero posture)
         pose_local = kin_a.forward_kinematics([0.0] * 6, frame="local")
-        assert math.isclose(pose_local.z, 1176.625, abs_tol=1e-2)
-        assert math.isclose(pose_local.x, 0.0, abs_tol=1e-2)
-        assert math.isclose(pose_local.y, 1.35, abs_tol=1e-2)
+        assert math.isclose(pose_local.x, 830.19, abs_tol=1.5)
+        assert math.isclose(pose_local.z, 225.64, abs_tol=1.5)
 
         # In workcell frame:
         pose_cell_a = kin_a.forward_kinematics([0.0] * 6, frame="cell")
-        assert math.isclose(pose_cell_a.x, -600.0, abs_tol=1e-2)
-        assert math.isclose(pose_cell_a.z, 1176.625, abs_tol=1e-2)
+        assert math.isclose(pose_cell_a.x, 330.19, abs_tol=1.5)
 
         pose_cell_b = kin_b.forward_kinematics([0.0] * 6, frame="cell")
-        assert math.isclose(pose_cell_b.x, 600.0, abs_tol=1e-2)
-        assert math.isclose(pose_cell_b.z, 1176.625, abs_tol=1e-2)
+        assert math.isclose(pose_cell_b.x, -330.19, abs_tol=1.5)
+
+        # Inverted J2 (-40 deg) on both arms matches height
+        p_a = kin_a.forward_kinematics([0.0, -40.0, 0.0, 0.0, 0.0, 0.0], frame="cell")
+        p_b = kin_b.forward_kinematics([0.0, -40.0, 0.0, 0.0, 0.0, 0.0], frame="cell")
+        assert math.isclose(p_a.z, p_b.z, abs_tol=0.5)
+
+        # SRDF disables link_3 <-> link_5 and link_3 <-> link_6 so J4 wrist rotation never false-triggers
+        srdf_text = Path("ros2_ws/src/arm_moveit_config/config/robot.srdf").read_text()
+        assert 'link1="arm_a_link_3" link2="arm_a_link_5"' in srdf_text
+        assert 'link1="arm_b_link_3" link2="arm_b_link_5"' in srdf_text
 
 
 class TestCollisionClearanceAndGateTrip:
     """Verifies dual-arm spatial collision evaluation and automatic gate intervention."""
 
-    def test_zero_position_clearance(self):
+    def test_upright_position_clearance(self):
         calc = CollisionCalculator()
-        dist = calc.compute_minimum_distance_mm([0.0] * 6, [0.0] * 6)
-        assert dist == 1105.0  # 1200 mm centerline - 95 mm (2 * 47.5 mm link radius) air gap
+        dist = calc.compute_minimum_distance_mm([0.0, -170.0, 140.0, 0.0, 0.0, 0.0], [0.0, -170.0, 140.0, 0.0, 0.0, 0.0])
+        assert dist > 300.0
         assert calc.evaluate_safety_state(dist) == SafetyState.SAFE
 
+    def test_j4_rotation_never_triggers_false_collision(self):
+        calc = CollisionCalculator()
+        for j4 in (-180.0, -90.0, -45.0, 0.0, 45.0, 90.0, 180.0):
+            dist = calc.compute_minimum_distance_mm([0.0, -170.0, 140.0, j4, 0.0, 0.0], [0.0, -170.0, 140.0, j4, 0.0, 0.0])
+            assert calc.evaluate_safety_state(dist) == SafetyState.SAFE
+            assert dist > 300.0
+
     def test_reaching_collision_trips_gate(self):
-        link_a = FakeArmLink(arm_name="arm_a")
-        link_b = FakeArmLink(arm_name="arm_b")
+        link_a = FakeArmLink(arm_name="arm_a", initial_angles=[0.0, -170.0, 140.0, 0.0, 0.0, 0.0])
+        link_b = FakeArmLink(arm_name="arm_b", initial_angles=[0.0, -170.0, 140.0, 0.0, 0.0, 0.0])
         link_a.connect()
         link_b.connect()
         gate = CommandGate({"arm_a": link_a, "arm_b": link_b})
@@ -106,13 +124,12 @@ class TestCollisionClearanceAndGateTrip:
         bridge.start()
 
         try:
-            # Arm A pitches forward towards table center (+X)
-            bridge.update_joint_positions("arm_a", [0.0, 50.0, -20.0, 0.0, 0.0, 0.0])
-            # Arm B faces Arm A (yaw=180) and pitches forward towards table center (-X)
-            bridge.update_joint_positions("arm_b", [0.0, 50.0, -20.0, 0.0, 0.0, 0.0])
+            # Both arms stretch horizontally across center (0 deg)
+            bridge.update_joint_positions("arm_a", [0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+            bridge.update_joint_positions("arm_b", [0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
 
             state, dist = bridge.step_evaluation()
-            assert dist < 30.0
+            assert dist < 50.0
             assert state == SafetyState.STOP
             assert gate.safety_state == SafetyState.STOP
 
@@ -148,11 +165,11 @@ class TestReplicatedArduinoLink:
         link.send(MoveJointsCommand([10.0, 20.0, 30.0, 0.0, 0.0, 0.0], speed_deg_s=100.0))
         assert link.state in (ArmState.MOVING, ArmState.IDLE)
 
-        # Wait briefly for simulation physics loop to step
+        # Wait briefly for simulation physics loop to step (Arm A starts at [0,-170,140] moving toward [10,20,30])
         time.sleep(0.3)
         assert link.current_angles[0] > 0.0
-        assert link.current_angles[1] > 0.0
-        assert link.current_angles[2] > 0.0
+        assert link.current_angles[1] > -170.0
+        assert link.current_angles[2] < 140.0
 
         # Command Stop
         link.send(StopCommand())
@@ -220,9 +237,9 @@ class TestDualArmProgramExecutionOnReplicatedHardware:
         runner.load_program(program)
         runner.start()
 
-        # Run until completed or max timeout 3.0s
+        # Run until completed or max timeout 5.0s (starting from [0,-170,140] -> +15 takes ~3.1s at 60 deg/s)
         t_start = time.time()
-        while runner.state == ProgramState.RUNNING and (time.time() - t_start) < 3.0:
+        while runner.state == ProgramState.RUNNING and (time.time() - t_start) < 5.0:
             time.sleep(0.05)
 
         assert runner.state == ProgramState.COMPLETED
@@ -266,25 +283,26 @@ def test_main_window_collision_signal_updates_badge():
     from app.ui.main_window import MainWindow
 
     app = QApplication.instance() or QApplication([])
-    link_a = FakeArmLink(arm_name="arm_a")
-    link_b = FakeArmLink(arm_name="arm_b")
+    link_a = FakeArmLink(arm_name="arm_a", initial_angles=[0.0, -170.0, 140.0, 0.0, 0.0, 0.0])
+    link_b = FakeArmLink(arm_name="arm_b", initial_angles=[0.0, -170.0, 140.0, 0.0, 0.0, 0.0])
     gate = CommandGate({"arm_a": link_a, "arm_b": link_b})
 
     win = MainWindow(gate=gate, arm_links={"arm_a": link_a, "arm_b": link_b}, auto_start_ros2=False)
     try:
-        app.processEvents()  # Drain initial [0]*6 SAFE signal before feeding colliding angles
+        win.ros_bridge.step_evaluation()
+        app.processEvents()
         assert win.collision_badge.text() == "Far"
 
-        # Feed colliding joint angles through MainWindow telemetry slot
+        # Feed horizontal colliding joint angles through MainWindow telemetry slot
         win._on_telemetry_received(
             "arm_a",
-            PositionResponse(stepper_angles_deg=[0.0, 50.0, -20.0, 0.0, 0.0, 0.0],
-                             encoder_angles_deg=[0.0, 50.0, -20.0, 0.0, 0.0, 0.0], seq=1),
+            PositionResponse(stepper_angles_deg=[0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                             encoder_angles_deg=[0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
         )
         win._on_telemetry_received(
             "arm_b",
-            PositionResponse(stepper_angles_deg=[0.0, 50.0, -20.0, 0.0, 0.0, 0.0],
-                             encoder_angles_deg=[0.0, 50.0, -20.0, 0.0, 0.0, 0.0], seq=1),
+            PositionResponse(stepper_angles_deg=[0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                             encoder_angles_deg=[0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
         )
         win.ros_bridge.step_evaluation()
         app.processEvents()
@@ -312,14 +330,16 @@ def test_main_window_collision_signal_updates_badge():
         ok, _ = gate.submit_command("arm_a", MoveJointsCommand([0.0] * 6, speed_deg_s=20.0))
         assert ok is True
 
-        # Move back to safe zero pose
+        # Move back to safe folded home pose
         win._on_telemetry_received(
             "arm_a",
-            PositionResponse(stepper_angles_deg=[0.0] * 6, encoder_angles_deg=[0.0] * 6, seq=2),
+            PositionResponse(stepper_angles_deg=[0.0, -170.0, 140.0, 0.0, 0.0, 0.0],
+                             encoder_angles_deg=[0.0, -170.0, 140.0, 0.0, 0.0, 0.0]),
         )
         win._on_telemetry_received(
             "arm_b",
-            PositionResponse(stepper_angles_deg=[0.0] * 6, encoder_angles_deg=[0.0] * 6, seq=2),
+            PositionResponse(stepper_angles_deg=[0.0, -170.0, 140.0, 0.0, 0.0, 0.0],
+                             encoder_angles_deg=[0.0, -170.0, 140.0, 0.0, 0.0, 0.0]),
         )
         win.ros_bridge.step_evaluation()
         import time

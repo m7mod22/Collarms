@@ -53,8 +53,8 @@ def test_storage_initialization_and_config_seeding():
         assert config["system"]["heartbeat_timeout_ms"] == 150
         assert "arm_a" in config["arms"]
         assert "arm_b" in config["arms"]
-        assert config["arms"]["arm_a"]["base_transform"]["x_mm"] == -250.0
-        assert config["arms"]["arm_b"]["base_transform"]["x_mm"] == 250.0
+        assert config["arms"]["arm_a"]["base_transform"]["x_mm"] == -500.0
+        assert config["arms"]["arm_b"]["base_transform"]["x_mm"] == 500.0
 
 
 def test_point_lifecycle():
@@ -151,6 +151,27 @@ def test_log_creation():
         assert log_file.exists()
         assert log_file.name.startswith("test_run_")
         assert log_file.suffix == ".log"
+
+
+def test_serial_and_camera_port_persistence_and_enumeration():
+    from app.core.storage import list_available_camera_ports, list_available_serial_ports
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp_path = Path(tmp_dir)
+        manager = StorageManager(config_dir=tmp_path / "config", data_dir=tmp_path / "data")
+        assert manager.load_serial_ports() == {"arm_a": "/dev/ttyACM0", "arm_b": "/dev/ttyACM1"}
+        manager.save_serial_ports(arm_a_port="/dev/ttyUSB2", arm_b_port="/dev/ttyACM3")
+        assert manager.load_serial_ports() == {"arm_a": "/dev/ttyUSB2", "arm_b": "/dev/ttyACM3"}
+
+        opts = manager.load_options()
+        assert opts["camera_port"] == "/dev/video0"
+        manager.save_options({"camera_port": "/dev/video2"})
+        assert manager.load_options()["camera_port"] == "/dev/video2"
+
+    assert "/dev/ttyACM0" in list_available_serial_ports()
+    assert "/dev/ttyCUSTOM" in list_available_serial_ports(extra_ports=["/dev/ttyCUSTOM"])
+    assert "/dev/video0" in list_available_camera_ports()
+    assert "/dev/video7" in list_available_camera_ports(extra_ports=["/dev/video7"])
 
 
 if __name__ == "__main__":

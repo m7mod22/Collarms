@@ -20,31 +20,40 @@ import time
 from abc import ABC, abstractmethod
 from typing import Callable, List, Optional
 
+from app.core.kinematics import default_ready_angles
 from app.core.protocol import (
-    AchievedResponse,
     AckResponse,
     ArmState,
+    CalResponse,
     ClearFaultCommand,
     CommandType,
-    ConfigCommand,
-    ConfigOkResponse,
+    ConfigDoneCommand,
+    ConfigJointCommand,
+    ConfigSysCommand,
+    DoneResponse,
+    EngageCommand,
     EnvironmentResponse,
     ErrorResponse,
+    EventResponse,
     FaultCode,
-    FaultResponse,
     GetPosCommand,
     GetStatusCommand,
     GripperCommand,
     HomeCommand,
     JogCommand,
+    LostStepsResponse,
     MoveJointsCommand,
+    ParseError,
     PingCommand,
     PongResponse,
     PositionResponse,
+    ReadyResponse,
+    ReleaseCommand,
     ResponseType,
+    SEQ_MAX,
     SetSpeedCommand,
-    SetZeroCommand,
     StatusResponse,
+    StepRawCommand,
     StopCommand,
     decode_line,
     encode_command,
@@ -65,9 +74,7 @@ class BaseArmLink(ABC):
         self._seq_counter: int = 0
 
     def _next_seq(self) -> int:
-        self._seq_counter = (self._seq_counter + 1) % 100000000
-        if self._seq_counter == 0:
-            self._seq_counter = 1
+        self._seq_counter = (self._seq_counter % SEQ_MAX) + 1
         return self._seq_counter
 
     def add_listener(self, listener: ResponseListener) -> None:
@@ -108,7 +115,7 @@ class BaseArmLink(ABC):
 # ------------------------------------------------------------------------------
 
 class SerialArmLink(BaseArmLink):
-    """Serial communication link managing USB connection to an Arduino Mega."""
+    """Serial communication link managing USB connection to an Arduino Mega (Protocol 2.1)."""
 
     def __init__(
         self,
@@ -116,22 +123,44 @@ class SerialArmLink(BaseArmLink):
         port: str,
         baudrate: int = 250000,
         timeout_s: float = 0.1,
+        verify_firmware: bool = True,
+        handshake_timeout_s: float = 2.5,
     ) -> None:
         super().__init__(arm_name)
         self.port = port
         self.baudrate = baudrate
         self.timeout_s = timeout_s
+        self.verify_firmware = verify_firmware
+        self.handshake_timeout_s = handshake_timeout_s
+
         self.current_angles: List[float] = [0.0] * 6
+        self.target_angles: List[float] = [0.0] * 6
+        self.lost_steps: List[int] = [0] * 6
+        self.state: ArmState = ArmState.UNKNOWN
+        self.fault_code: FaultCode = FaultCode.NONE
+        self.firmware_verified: bool = False
+        self.fw_version: Optional[str] = None
+        self.arm_id: Optional[str] = None
 
         self._serial: Optional[Any] = None
         self._tx_queue: queue.Queue[str] = queue.Queue(maxsize=100)
         self._running = False
         self._io_thread: Optional[threading.Thread] = None
         self._heartbeat_thread: Optional[threading.Thread] = None
+        self._firmware_event = threading.Event()
 
     def connect(self) -> bool:
         if self._connected:
             return True
+
+        self.firmware_verified = False
+        self._firmware_event.clear()
+        self.state = ArmState.UNKNOWN
+        while not self._tx_queue.empty():
+            try:
+                self._tx_queue.get_nowait()
+            except queue.Empty:
+                break
 
         try:
             import serial
@@ -157,6 +186,16 @@ class SerialArmLink(BaseArmLink):
             )
             self._heartbeat_thread.start()
 
+            if self.verify_firmware:
+                self.send(GetStatusCommand())
+                if not self._firmware_event.wait(timeout=self.handshake_timeout_s):
+                    logger.error(
+                        f"[{self.arm_name}] No valid Collarms Protocol 2.1 firmware response on {self.port} "
+                        f"within {self.handshake_timeout_s:.1f}s."
+                    )
+                    self.disconnect()
+                    return False
+
             logger.info(f"[{self.arm_name}] Connected on {self.port} at {self.baudrate} baud.")
             return True
         except Exception as exc:
@@ -180,6 +219,8 @@ class SerialArmLink(BaseArmLink):
             self._serial = None
 
         self._connected = False
+        self.firmware_verified = False
+        self.state = ArmState.UNKNOWN
         logger.info(f"[{self.arm_name}] Disconnected.")
 
     def _heartbeat_loop(self) -> None:
@@ -194,6 +235,18 @@ class SerialArmLink(BaseArmLink):
     def send(self, command: CommandType) -> bool:
         if not self._connected:
             return False
+
+        if isinstance(command, MoveJointsCommand):
+            base = self.target_angles if any(abs(v) > 1e-4 for v in self.target_angles) else self.current_angles
+            resolved = command.resolved_angles(base_angles=base)
+            spd = command.resolved_speed_deg_s()
+            self.target_angles = list(resolved)
+            command = dataclasses.replace(
+                command,
+                joint_angles_deg=resolved,
+                speed_deg_s=spd,
+                targets_dict=None,
+            )
 
         if hasattr(command, "seq") and getattr(command, "seq") is None:
             try:
@@ -235,11 +288,33 @@ class SerialArmLink(BaseArmLink):
                     line_str = raw_line.decode("ascii", errors="ignore").strip()
                     if line_str:
                         response = decode_line(line_str)
-                        if response:
-                            if isinstance(response, PositionResponse):
-                                angles = response.encoder_angles_deg or response.stepper_angles_deg
-                                if angles:
-                                    self.current_angles = list(angles)
+                        if isinstance(response, ParseError):
+                            logger.warning(f"[{self.arm_name}] RX parse error ({response.reason}): {response.line}")
+                        elif response is not None:
+                            if not self.firmware_verified and isinstance(
+                                response,
+                                (ReadyResponse, PongResponse, StatusResponse, PositionResponse, AckResponse),
+                            ):
+                                self.firmware_verified = True
+                                self._firmware_event.set()
+                            if isinstance(response, ReadyResponse):
+                                self.arm_id = response.arm
+                                self.fw_version = response.fw_version
+                                self.state = ArmState.BOOT
+                            elif isinstance(response, StatusResponse):
+                                self.state = response.state
+                                self.fault_code = response.fault_code
+                            elif isinstance(response, PositionResponse):
+                                enc = response.encoder_angles_deg
+                                stp = response.stepper_angles_deg
+                                if enc and len(enc) == 6 and len(stp) == 6:
+                                    merged = [e if e is not None else s for s, e in zip(stp, enc)]
+                                    self.current_angles = merged
+                                elif stp and len(stp) == 6:
+                                    self.current_angles = list(stp)
+                            elif isinstance(response, LostStepsResponse):
+                                if len(response.lost_steps) == 6:
+                                    self.lost_steps = list(response.lost_steps)
                             self._notify(response)
                     if lines_read >= 50:
                         break
@@ -265,11 +340,13 @@ class FakeArmLink(BaseArmLink):
     ) -> None:
         super().__init__(arm_name)
         self.joint_count = joint_count
+        default_ready = default_ready_angles(arm_name)[:joint_count]
         self.current_angles: List[float] = (
-            list(initial_angles) if initial_angles else [0.0] * joint_count
+            list(initial_angles) if initial_angles else default_ready
         )
         self.target_angles: List[float] = list(self.current_angles)
         self.jog_velocities: List[float] = [0.0] * joint_count
+        self.lost_steps: List[int] = [0] * joint_count
 
         self.speed_deg_s: float = 30.0
         self.speed_scale: float = 1.0
@@ -283,25 +360,25 @@ class FakeArmLink(BaseArmLink):
         self._move_max_delta: float = 0.0
         self._move_progress: float = 1.0
 
-        # Realistic NEMA 17 profiles at 12V:
-        # Load differs by kinematic joint (J2/J3 hold gravity torque, J1 swings inertia, J4-J6 wrist/tool)
+        # Realistic 24 V PCB v2 motor profiles:
+        # J1, J3-J6: NEMA 17 on DRV8825 (<= 2600 mA); J2: NEMA 23 on TB6600 (<= 4500 mA)
         is_arm_b = "b" in self.arm_name.lower()
         base_mult = 1.03 if is_arm_b else 1.0
         temp_shift = 0.8 if is_arm_b else 0.0
 
         self._idle_currents = [
-            round(620.0 * base_mult, 1),   # J1: Turntable rotation
-            round(1180.0 * base_mult, 1),  # J2: Shoulder (carries entire arm weight)
-            round(890.0 * base_mult, 1),   # J3: Elbow (carries forearm and tool)
-            round(540.0 * base_mult, 1),   # J4: Wrist 1
-            round(490.0 * base_mult, 1),   # J5: Wrist 2
-            round(410.0 * base_mult, 1),   # J6: Wrist 3 / Flange
+            round(520.0 * base_mult, 1),   # J1: NEMA 17 Base
+            round(1380.0 * base_mult, 1),  # J2: NEMA 23 Shoulder (TB6600, up to 4500 mA)
+            round(780.0 * base_mult, 1),   # J3: NEMA 17 Elbow
+            round(480.0 * base_mult, 1),   # J4: NEMA 17 Wrist 1
+            round(430.0 * base_mult, 1),   # J5: NEMA 17 Wrist 2
+            round(360.0 * base_mult, 1),   # J6: NEMA 17 Wrist 3
         ][:joint_count]
 
         self._moving_currents = [
             round(1080.0 * base_mult, 1),
-            round(1460.0 * base_mult, 1),
-            round(1210.0 * base_mult, 1),
+            round(2950.0 * base_mult, 1),
+            round(1320.0 * base_mult, 1),
             round(760.0 * base_mult, 1),
             round(680.0 * base_mult, 1),
             round(570.0 * base_mult, 1),
@@ -401,17 +478,31 @@ class FakeArmLink(BaseArmLink):
                 self._notify(AckResponse(command="MOVE", message=f"Seq {self._active_seq}", seq=self._active_seq))
                 return True
 
-            elif isinstance(command, ConfigCommand):
-                self._notify(ConfigOkResponse(seq=command.seq))
+            elif isinstance(command, (ConfigJointCommand, ConfigSysCommand, ConfigDoneCommand)):
+                verb = command.body().split()[0]
+                self._notify(AckResponse(command=verb, message="Configured", seq=command.seq or 0))
                 return True
 
-            elif isinstance(command, SetZeroCommand):
-                self.current_angles = [0.0] * self.joint_count
-                self.target_angles = [0.0] * self.joint_count
-                self._move_start_angles = [0.0] * self.joint_count
-                self._move_max_delta = 0.0
-                self._move_progress = 1.0
-                self._notify(AckResponse(command="SET_ZERO", message=f"Seq {command.seq}", seq=command.seq))
+            elif isinstance(command, ReleaseCommand):
+                self.state = ArmState.STOPPED
+                self._notify(AckResponse(command="RELEASE", message=f"Joint {command.joint_id}", seq=command.seq or 0))
+                return True
+
+            elif isinstance(command, EngageCommand):
+                self.state = ArmState.IDLE
+                self._notify(AckResponse(command="ENGAGE", message=f"Joint {command.joint_id}", seq=command.seq or 0))
+                return True
+
+            elif isinstance(command, StepRawCommand):
+                self._notify(
+                    CalResponse(
+                        joint_id=command.joint_id,
+                        steps=command.steps,
+                        enc_before_deg=self.current_angles[command.joint_id - 1],
+                        enc_after_deg=self.current_angles[command.joint_id - 1],
+                    )
+                )
+                self._notify(AckResponse(command="STEP_RAW", message=f"Joint {command.joint_id}", seq=command.seq or 0))
                 return True
 
             elif isinstance(command, JogCommand):
@@ -434,7 +525,14 @@ class FakeArmLink(BaseArmLink):
                 return True
 
             elif isinstance(command, HomeCommand):
-                self.target_angles = [0.0] * self.joint_count
+                home_q = default_ready_angles(self.arm_name)[:self.joint_count]
+                if command.joint_id is not None and 1 <= int(command.joint_id) <= self.joint_count:
+                    j_idx = int(command.joint_id) - 1
+                    tgt = list(self.current_angles)
+                    tgt[j_idx] = home_q[j_idx]
+                    self.target_angles = tgt
+                else:
+                    self.target_angles = list(home_q)
                 self.speed_deg_s = 20.0
                 self._move_start_angles = list(self.current_angles)
                 self._move_max_delta = max(
@@ -504,6 +602,7 @@ class FakeArmLink(BaseArmLink):
         """Simulation physics loop running at ~50 Hz."""
         dt = 0.02
         telemetry_counter = 0
+        loss_counter = 0
 
         while self._running:
             to_notify: List[ResponseType] = []
@@ -532,7 +631,7 @@ class FakeArmLink(BaseArmLink):
                     if self._move_progress >= 1.0:
                         self.state = ArmState.IDLE
                         if not self._quiet_move and self._active_seq > 0:
-                            to_notify.append(AchievedResponse(seq=self._active_seq))
+                            to_notify.append(DoneResponse(seq=self._active_seq))
                             self._active_seq = 0
 
                 elif self.state == ArmState.JOGGING:
@@ -567,7 +666,6 @@ class FakeArmLink(BaseArmLink):
                         PositionResponse(
                             stepper_angles_deg=list(self.current_angles),
                             encoder_angles_deg=list(self.current_angles),
-                            seq=0,
                         )
                     )
                     to_notify.append(
@@ -581,9 +679,13 @@ class FakeArmLink(BaseArmLink):
                         EnvironmentResponse(
                             temperatures_c=list(self.temperatures_c),
                             currents_ma=list(self.currents_ma),
-                            seq=0,
                         )
                     )
+
+                loss_counter += 1
+                if loss_counter >= 25:  # 2 Hz matching Mega LOSS_INTERVAL_MS
+                    loss_counter = 0
+                    to_notify.append(LostStepsResponse(lost_steps=list(self.lost_steps)))
 
             # Emit outside lock so GUI or command threads calling send() never block
             for resp in to_notify:

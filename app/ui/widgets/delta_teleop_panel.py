@@ -36,7 +36,9 @@ from PySide6.QtWidgets import (
 
 from app.core.arm_link import BaseArmLink
 from app.core.gate import CommandGate
-from app.core.protocol import DeltaControllerResponse
+from app.core.protocol import DeltaControllerResponse, MoveJointsCommand
+
+SUTURING_POSITION_DEG = [0.0, -45.0, 110.0, 0.0, 20.0, 0.0]
 from app.core.storage import (
     TeleopOperationRecord,
     append_teleop_operation,
@@ -360,6 +362,16 @@ class DeltaTeleopPanel(QWidget):
         )
         self.end_btn.clicked.connect(self._on_end_operation)
 
+        self.suturing_pos_btn = QPushButton("Go to Suturing Position")
+        self.suturing_pos_btn.setToolTip(
+            "Move enabled arms to suturing posture [J1: 0°, J2: -45°, J3: +110°, J4: 0°, J5: +20°, J6: 0°]"
+        )
+        self.suturing_pos_btn.setStyleSheet(
+            "background-color: #2b6cb0; color: white; font-weight: 700; "
+            "font-size: 13px; border-radius: 6px; padding: 8px 16px;"
+        )
+        self.suturing_pos_btn.clicked.connect(self._on_go_suturing_position)
+
         self.session_badge = QLabel("IDLE")
         self.session_badge.setAlignment(Qt.AlignCenter)
         self.session_badge.setMinimumWidth(110)
@@ -375,6 +387,7 @@ class DeltaTeleopPanel(QWidget):
 
         top_row.addWidget(self.start_btn)
         top_row.addWidget(self.end_btn)
+        top_row.addWidget(self.suturing_pos_btn)
         top_row.addWidget(self.session_badge)
         top_row.addStretch()
         top_row.addWidget(timer_title)
@@ -505,6 +518,41 @@ class DeltaTeleopPanel(QWidget):
     def _on_end_operation(self) -> None:
         self.controller.end_operation()
         self.refresh_ui()
+
+    def _on_go_suturing_position(self) -> None:
+        """Move all enabled arms safely and synchronously through CommandGate to SUTURING_POSITION_DEG."""
+        speed_pct = float(self.controller.speed_modifier_pct)
+        speed_deg_s = max(5.0, float(self.speed_deg_spin.value())) if hasattr(self, "speed_deg_spin") else 30.0
+        target = list(SUTURING_POSITION_DEG)
+        targets_dict = {i + 1: target[i] for i in range(6)}
+
+        arm_commands = {}
+        for arm_name in ("arm_a", "arm_b"):
+            cfg = self.controller.configs.get(arm_name)
+            if cfg is not None and not cfg.enabled:
+                continue
+            arm_commands[arm_name] = MoveJointsCommand(
+                joint_angles_deg=list(target),
+                targets_dict=dict(targets_dict),
+                speed_pct=speed_pct,
+                speed_deg_s=speed_deg_s,
+            )
+
+        if not arm_commands:
+            return
+
+        if hasattr(self.gate, "submit_synchronized_commands"):
+            results = self.gate.submit_synchronized_commands(arm_commands)
+        else:
+            results = {arm: self.gate.submit_command(arm, cmd) for arm, cmd in arm_commands.items()}
+
+        for arm_name, (ok, msg) in results.items():
+            card = self.arm_cards.get(arm_name)
+            if card is not None:
+                _set_label_if_changed(
+                    card.gate_label,
+                    "Moving to Suturing Position" if ok else f"Blocked: {msg}",
+                )
 
     def _toggle_history_drawer(self, checked: bool) -> None:
         self.history_drawer.setVisible(checked)

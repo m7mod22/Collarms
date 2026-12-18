@@ -90,120 +90,134 @@ arms:
     # Base mounting transform relative to central cell reference frame (0, 0, 0)
     # [UPDATE FROM WORKCELL CAD / TABLE MEASUREMENTS]
     base_transform:
-      x_mm: -250.0            # Offset along X axis from table center
+      x_mm: -500.0            # 500 mm from table center, facing Arm B
       y_mm: 0.0               # Offset along Y axis from table center
       z_mm: 0.0               # Table mounting surface height
       roll_deg: 0.0           # Rotation about X
       pitch_deg: 0.0          # Rotation about Y
-      yaw_deg: 0.0            # Rotation about Z (facing positive X)
+      yaw_deg: 0.0            # Rotation about Z (facing positive X toward center)
 
     joints:
       # --- Joint 1: Base Rotation / Waist ---
       - id: 1
         name: "arm_a_joint_1" # [MUST MATCH: joint name in robot.urdf]
-        min_deg: -170.0       # [MUST MATCH: limit lower in robot.urdf]
-        max_deg: 170.0        # [MUST MATCH: limit upper in robot.urdf]
+        min_deg: -200.0       # Drive hardware datasheet: 360-deg joint (>= +/-200 deg)
+        max_deg: 200.0        # Drive hardware datasheet: 360-deg joint (>= +/-200 deg)
         default_speed_deg_s: 30.0
         max_speed_deg_s: 90.0
-        # Formula: (motor_steps_per_rev * microsteps) * gear_ratio / 360.0
-        # Example: (200 * 16) * 10 / 360 = 88.8889
-        steps_per_deg: 88.8889  # [UPDATE FROM MOTOR & GEARBOX SPECS]
+        max_accel_deg_s2: 100.0
+        dir_invert: false
+        # Formula: (motor_steps_per_rev * microsteps) * belt_ratio * gearbox_ratio / 360.0
+        # Baseline 7.5:1 belt at 1/16 microstepping: (200 * 16) * 7.5 / 360 = 66.6667
+        steps_per_deg: 66.6667  # [UPDATE FROM MOTOR & GEARBOX SPECS]
         encoder:
-          type: "as5600"        # Sensor type: "as5600" (I2C magnetic) or "potentiometer"
+          type: "as5600"        # Sensor type: "as5600" (I2C magnetic via TCA9548A)
           zero_offset_deg: 0.0  # [UPDATE DURING CALIBRATION: measured angle at physical home]
           direction: 1          # 1 = same direction as stepper, -1 = inverted
         correction:
           deadband_deg: 0.5     # Angle error tolerance below which no step adjustment is applied
-          kp: 0.8               # Proportional correction factor for lost-step compensation
+          kp: 0.5               # Proportional correction factor for lost-step compensation
 
-      # --- Joint 2: Shoulder Pitch ---
+      # --- Joint 2: Shoulder Pitch (NEMA 23 + External TB6600) ---
       - id: 2
         name: "arm_a_joint_2" # [MUST MATCH: robot.urdf]
-        min_deg: -90.0        # [MUST MATCH: robot.urdf]
-        max_deg: 120.0        # [MUST MATCH: robot.urdf]
+        min_deg: -170.0       # Inverted Arm A J2 (-170 home/back to +30 down)
+        max_deg: 30.0         # Inverted Arm A J2 (-170 home/back to +30 down)
         default_speed_deg_s: 25.0
         max_speed_deg_s: 75.0
-        steps_per_deg: 88.8889  # [UPDATE FROM MOTOR & GEARBOX SPECS]
+        max_accel_deg_s2: 80.0
+        dir_invert: true
+        steps_per_deg: 66.6667  # [UPDATE WITH J2 GEARBOX RATIO: 7.5:1 belt * gearbox]
         encoder:
           type: "as5600"
           zero_offset_deg: 0.0  # [UPDATE DURING CALIBRATION]
-          direction: 1
+          direction: -1
         correction:
           deadband_deg: 0.5
-          kp: 0.8
+          kp: 0.5
 
       # --- Joint 3: Elbow Pitch ---
       - id: 3
         name: "arm_a_joint_3" # [MUST MATCH: robot.urdf]
-        min_deg: -150.0       # [MUST MATCH: robot.urdf]
-        max_deg: 150.0        # [MUST MATCH: robot.urdf]
+        min_deg: -140.0       # Elbow range -140 to +140 deg (home +140)
+        max_deg: 140.0        # Elbow range -140 to +140 deg (home +140)
         default_speed_deg_s: 30.0
         max_speed_deg_s: 90.0
-        steps_per_deg: 88.8889  # [UPDATE FROM MOTOR & GEARBOX SPECS]
+        max_accel_deg_s2: 100.0
+        dir_invert: true
+        steps_per_deg: 33.3333  # [UPDATE WITH J3 GEARBOX RATIO: 3.75:1 belt * gearbox]
         encoder:
           type: "as5600"
           zero_offset_deg: 0.0  # [UPDATE DURING CALIBRATION]
-          direction: 1
+          direction: -1
         correction:
           deadband_deg: 0.5
-          kp: 0.8
+          kp: 0.5
 
       # --- Joint 4: Forearm Roll / Wrist Yaw ---
       - id: 4
         name: "arm_a_joint_4" # [MUST MATCH: robot.urdf]
-        min_deg: -170.0       # [MUST MATCH: robot.urdf]
-        max_deg: 170.0        # [MUST MATCH: robot.urdf]
+        min_deg: -200.0       # Drive hardware datasheet: 360-deg joint (>= +/-200 deg)
+        max_deg: 200.0        # Drive hardware datasheet: 360-deg joint (>= +/-200 deg)
         default_speed_deg_s: 40.0
         max_speed_deg_s: 120.0
-        steps_per_deg: 44.4444  # [UPDATE FROM MOTOR & GEARBOX SPECS]
+        max_accel_deg_s2: 120.0
+        dir_invert: false
+        steps_per_deg: 33.3333  # Baseline 3.75:1 belt at 1/16 microstepping
         encoder:
           type: "as5600"
           zero_offset_deg: 0.0  # [UPDATE DURING CALIBRATION]
           direction: 1
         correction:
           deadband_deg: 0.5
-          kp: 0.8
+          kp: 0.5
 
       # --- Joint 5: Wrist Pitch ---
       - id: 5
         name: "arm_a_joint_5" # [MUST MATCH: robot.urdf]
-        min_deg: -110.0       # [MUST MATCH: robot.urdf]
-        max_deg: 110.0        # [MUST MATCH: robot.urdf]
+        min_deg: -170.0       # Drive hardware datasheet: -170 to +170 deg
+        max_deg: 170.0        # Drive hardware datasheet: -170 to +170 deg
         default_speed_deg_s: 40.0
         max_speed_deg_s: 120.0
-        steps_per_deg: 44.4444  # [UPDATE FROM MOTOR & GEARBOX SPECS]
+        max_accel_deg_s2: 120.0
+        dir_invert: true
+        steps_per_deg: 11.1111  # Baseline 1.25:1 belt at 1/16 microstepping
         encoder:
           type: "as5600"
           zero_offset_deg: 0.0  # [UPDATE DURING CALIBRATION]
-          direction: 1
+          direction: -1
         correction:
           deadband_deg: 0.5
-          kp: 0.8
+          kp: 0.5
 
       # --- Joint 6: Wrist Roll / Flange ---
       - id: 6
         name: "arm_a_joint_6" # [MUST MATCH: robot.urdf]
-        min_deg: -360.0       # [MUST MATCH: robot.urdf]
-        max_deg: 360.0        # [MUST MATCH: robot.urdf]
+        min_deg: -200.0       # Drive hardware datasheet: 360-deg joint (>= +/-200 deg)
+        max_deg: 200.0        # Drive hardware datasheet: 360-deg joint (>= +/-200 deg)
         default_speed_deg_s: 50.0
         max_speed_deg_s: 150.0
-        steps_per_deg: 22.2222  # [UPDATE FROM MOTOR & GEARBOX SPECS]
+        max_accel_deg_s2: 150.0
+        dir_invert: false
+        steps_per_deg: 8.8889   # Baseline 1:1 direct drive at 1/16 microstepping
         encoder:
           type: "as5600"
           zero_offset_deg: 0.0  # [UPDATE DURING CALIBRATION]
           direction: 1
         correction:
           deadband_deg: 0.5
-          kp: 0.8
+          kp: 0.5
 
     # End-Effector / Gripper Configuration
     gripper:
       enabled: true
       type: "servo"            # "servo" (PWM angle) or "stepper"
       finger_type: "double"    # "double" (closing from both sides in mm) or "single" (one side in mm)
+      length_mm: 200.0         # Physical gripper extension from wrist flange (rod placeholder)
       max_stroke_mm: 50.0      # Maximum opening distance in mm
       open_position_mm: 50.0   # Target position value for fully open state (mm)
       closed_position_mm: 0.0  # Target position value for fully closed state (mm)
+      close_target_pct: 15     # Target gripper % on "Close Gripper" (0=fully closed, 100=open)
 
 
   # ----------------------------------------------------------------------------
@@ -214,9 +228,8 @@ arms:
     joint_count: 6
 
     # Base mounting transform relative to central cell reference frame (0, 0, 0)
-    # [UPDATE FROM WORKCELL CAD / TABLE MEASUREMENTS]
     base_transform:
-      x_mm: 250.0             # Offset along X axis from table center
+      x_mm: 500.0             # 500 mm from table center, facing Arm A (1000 mm span)
       y_mm: 0.0               # Offset along Y axis from table center
       z_mm: 0.0               # Table mounting surface height
       roll_deg: 0.0           # Rotation about X
@@ -227,121 +240,141 @@ arms:
       # --- Joint 1: Base Rotation / Waist ---
       - id: 1
         name: "arm_b_joint_1" # [MUST MATCH: robot.urdf]
-        min_deg: -170.0       # [MUST MATCH: robot.urdf]
-        max_deg: 170.0        # [MUST MATCH: robot.urdf]
+        min_deg: -200.0       # Drive hardware datasheet: 360-deg joint (>= +/-200 deg)
+        max_deg: 200.0        # Drive hardware datasheet: 360-deg joint (>= +/-200 deg)
         default_speed_deg_s: 30.0
         max_speed_deg_s: 90.0
-        steps_per_deg: 88.8889  # [UPDATE FROM MOTOR & GEARBOX SPECS]
+        max_accel_deg_s2: 100.0
+        dir_invert: true
+        steps_per_deg: 66.6667  # [UPDATE FROM MOTOR & GEARBOX SPECS]
         encoder:
           type: "as5600"
           zero_offset_deg: 0.0  # [UPDATE DURING CALIBRATION]
-          direction: 1
+          direction: -1
         correction:
           deadband_deg: 0.5
-          kp: 0.8
+          kp: 0.5
 
-      # --- Joint 2: Shoulder Pitch ---
+      # --- Joint 2: Shoulder Pitch (NEMA 23 + External TB6600) ---
       - id: 2
         name: "arm_b_joint_2" # [MUST MATCH: robot.urdf]
-        min_deg: -90.0        # [MUST MATCH: robot.urdf]
-        max_deg: 120.0        # [MUST MATCH: robot.urdf]
+        min_deg: -170.0       # Inverted Arm B J2 (-170 home/back to +30 down)
+        max_deg: 30.0         # Inverted Arm B J2 (-170 home/back to +30 down)
         default_speed_deg_s: 25.0
         max_speed_deg_s: 75.0
-        steps_per_deg: 88.8889  # [UPDATE FROM MOTOR & GEARBOX SPECS]
+        max_accel_deg_s2: 80.0
+        dir_invert: true
+        steps_per_deg: 66.6667  # [UPDATE WITH J2 GEARBOX RATIO: 7.5:1 belt * gearbox]
         encoder:
           type: "as5600"
           zero_offset_deg: 0.0  # [UPDATE DURING CALIBRATION]
-          direction: 1
+          direction: -1
         correction:
           deadband_deg: 0.5
-          kp: 0.8
+          kp: 0.5
 
       # --- Joint 3: Elbow Pitch ---
       - id: 3
         name: "arm_b_joint_3" # [MUST MATCH: robot.urdf]
-        min_deg: -150.0       # [MUST MATCH: robot.urdf]
-        max_deg: 150.0        # [MUST MATCH: robot.urdf]
+        min_deg: -140.0       # Elbow range -140 to +140 deg (home +140)
+        max_deg: 140.0        # Elbow range -140 to +140 deg (home +140)
         default_speed_deg_s: 30.0
         max_speed_deg_s: 90.0
-        steps_per_deg: 88.8889  # [UPDATE FROM MOTOR & GEARBOX SPECS]
+        max_accel_deg_s2: 100.0
+        dir_invert: true
+        steps_per_deg: 33.3333  # [UPDATE WITH J3 GEARBOX RATIO: 3.75:1 belt * gearbox]
         encoder:
           type: "as5600"
           zero_offset_deg: 0.0  # [UPDATE DURING CALIBRATION]
-          direction: 1
+          direction: -1
         correction:
           deadband_deg: 0.5
-          kp: 0.8
+          kp: 0.5
 
       # --- Joint 4: Forearm Roll / Wrist Yaw ---
       - id: 4
         name: "arm_b_joint_4" # [MUST MATCH: robot.urdf]
-        min_deg: -170.0       # [MUST MATCH: robot.urdf]
-        max_deg: 170.0        # [MUST MATCH: robot.urdf]
+        min_deg: -200.0       # Drive hardware datasheet: 360-deg joint (>= +/-200 deg)
+        max_deg: 200.0
         default_speed_deg_s: 40.0
         max_speed_deg_s: 120.0
-        steps_per_deg: 44.4444  # [UPDATE FROM MOTOR & GEARBOX SPECS]
+        max_accel_deg_s2: 120.0
+        dir_invert: false
+        steps_per_deg: 33.3333  # Baseline 3.75:1 belt at 1/16 microstepping
         encoder:
           type: "as5600"
           zero_offset_deg: 0.0  # [UPDATE DURING CALIBRATION]
           direction: 1
         correction:
           deadband_deg: 0.5
-          kp: 0.8
+          kp: 0.5
 
       # --- Joint 5: Wrist Pitch ---
       - id: 5
         name: "arm_b_joint_5" # [MUST MATCH: robot.urdf]
-        min_deg: -110.0       # [MUST MATCH: robot.urdf]
-        max_deg: 110.0        # [MUST MATCH: robot.urdf]
+        min_deg: -170.0       # Drive hardware datasheet: -170 to +170 deg
+        max_deg: 170.0
         default_speed_deg_s: 40.0
         max_speed_deg_s: 120.0
-        steps_per_deg: 44.4444  # [UPDATE FROM MOTOR & GEARBOX SPECS]
+        max_accel_deg_s2: 120.0
+        dir_invert: true
+        steps_per_deg: 11.1111  # Baseline 1.25:1 belt at 1/16 microstepping
         encoder:
           type: "as5600"
           zero_offset_deg: 0.0  # [UPDATE DURING CALIBRATION]
-          direction: 1
+          direction: -1
         correction:
           deadband_deg: 0.5
-          kp: 0.8
+          kp: 0.5
 
       # --- Joint 6: Wrist Roll / Flange ---
       - id: 6
         name: "arm_b_joint_6" # [MUST MATCH: robot.urdf]
-        min_deg: -360.0       # [MUST MATCH: robot.urdf]
-        max_deg: 360.0        # [MUST MATCH: robot.urdf]
+        min_deg: -200.0       # Drive hardware datasheet: 360-deg joint (>= +/-200 deg)
+        max_deg: 200.0
         default_speed_deg_s: 50.0
         max_speed_deg_s: 150.0
-        steps_per_deg: 22.2222  # [UPDATE FROM MOTOR & GEARBOX SPECS]
+        max_accel_deg_s2: 150.0
+        dir_invert: false
+        steps_per_deg: 8.8889   # Baseline 1:1 direct drive at 1/16 microstepping
         encoder:
           type: "as5600"
           zero_offset_deg: 0.0  # [UPDATE DURING CALIBRATION]
           direction: 1
         correction:
           deadband_deg: 0.5
-          kp: 0.8
+          kp: 0.5
 
     # End-Effector / Gripper Configuration
     gripper:
       enabled: true
       type: "servo"
       finger_type: "double"    # "double" (closing from both sides in mm) or "single" (one side in mm)
+      length_mm: 200.0         # Physical gripper extension from wrist flange (rod placeholder)
       max_stroke_mm: 50.0      # Maximum opening distance in mm
       open_position_mm: 50.0   # Target position value for fully open state (mm)
       closed_position_mm: 0.0  # Target position value for fully closed state (mm)
+      close_target_pct: 15     # Target gripper % on "Close Gripper" (0=fully closed, 100=open)
 
 
 # ==============================================================================
 # MONITORING & GRAPH CONFIGURATION
 # ==============================================================================
 monitoring:
-  # Voltage supply rating for power calculation (W = A * V)
-  voltage_v: 12.0
+  # Voltage supply rating for power calculation (W = A * V) — PCB v2 runs at 24 V
+  voltage_v: 24.0
+  history_recording:
+    sampling_rate_hz: 3.0
+    flush_interval_seconds: 300
+    retention_days: 30
+    max_storage_mb: 1500
 
   # Graph Y-axis limits
   graph_limits:
     current:
       min_ma: 0.0
-      max_ma: 3000.0        # 0 to 3000 mA (0.0 to 3.0 A)
+      max_ma: 3000.0        # NEMA 17 joints (J1, J3-J6): 0 to 3000 mA (0.0 to 3.0 A)
+      j2_max_ma: 4500.0     # Joint 2 NEMA 23 (TB6600): 0 to 4500 mA (0.0 to 4.5 A)
     temperature:
       min_c: 15.0
       max_c: 85.0           # 15 to 85 °C
@@ -349,8 +382,21 @@ monitoring:
       # If auto_from_current is true: max_motor_w = (max_ma / 1000) * voltage_v
       auto_from_current: true
       min_w: 0.0
-      max_motor_w: 36.0     # 3.0 A * 12.0 V = 36.0 W
-      max_total_w: 240.0    # Total arm power limit in Watts (20 A * 12 V = 240 W)
+      max_motor_w: 72.0     # 3.0 A * 24.0 V = 72.0 W (NEMA 17 joints)
+      j2_max_motor_w: 108.0 # 4.5 A * 24.0 V = 108.0 W (Joint 2 NEMA 23)
+      max_total_w: 240.0    # Total arm power limit locked at 240 W (24 V * 10 A fuse)
+    lost_steps:
+      min_steps: 0.0
+      max_steps: 50.0       # Y-axis range for lost-steps graphs
+
+  # Editable stepper motor datasheet baselines per joint (drives compiled health & trend diagnosis)
+  motor_datasheets:
+    joint_1: { model: "NEMA 17 (5 kg.cm)", nominal_current_ma: 1600.0, max_current_ma: 2600.0, nominal_temp_c: 55.0, warn_temp_c: 65.0, fault_temp_c: 80.0, warn_lost_steps_per_hr: 10.0, fault_lost_steps_per_hr: 40.0 }
+    joint_2: { model: "NEMA 23 (15 kg.cm)", nominal_current_ma: 3500.0, max_current_ma: 4500.0, nominal_temp_c: 60.0, warn_temp_c: 70.0, fault_temp_c: 85.0, warn_lost_steps_per_hr: 10.0, fault_lost_steps_per_hr: 40.0 }
+    joint_3: { model: "NEMA 17 (5 kg.cm)", nominal_current_ma: 1600.0, max_current_ma: 2600.0, nominal_temp_c: 55.0, warn_temp_c: 65.0, fault_temp_c: 80.0, warn_lost_steps_per_hr: 10.0, fault_lost_steps_per_hr: 40.0 }
+    joint_4: { model: "NEMA 17 (5 kg.cm)", nominal_current_ma: 1600.0, max_current_ma: 2600.0, nominal_temp_c: 55.0, warn_temp_c: 65.0, fault_temp_c: 80.0, warn_lost_steps_per_hr: 10.0, fault_lost_steps_per_hr: 40.0 }
+    joint_5: { model: "NEMA 17 (3 kg.cm)", nominal_current_ma: 1200.0, max_current_ma: 2000.0, nominal_temp_c: 52.0, warn_temp_c: 62.0, fault_temp_c: 78.0, warn_lost_steps_per_hr: 10.0, fault_lost_steps_per_hr: 40.0 }
+    joint_6: { model: "NEMA 17 (3 kg.cm)", nominal_current_ma: 1200.0, max_current_ma: 2000.0, nominal_temp_c: 52.0, warn_temp_c: 62.0, fault_temp_c: 78.0, warn_lost_steps_per_hr: 10.0, fault_lost_steps_per_hr: 40.0 }
 
   # Graph X-axis time window spans (in seconds)
   time_windows:
@@ -371,13 +417,13 @@ teleop:
   speed_modifier_pct: 60.0
   max_condition_number: 50.0
   delta_params:
-    Rb: 60.0
-    Rp: 30.0
-    rf: 150.0
-    re: 250.0
+    Rb: 130.0
+    Rp: 65.0
+    rf: 230.0
+    re: 230.0
     phi_deg: [-90.0, 30.0, 150.0]
-    theta_limits_deg: [-30.0, 75.0]
-    home_d: [0.0, 0.0, -200.0]
+    theta_limits_deg: [0.0, 90.0]
+    home_d: [0.0, 0.0, -340.0]
 
   arm_a:
     enabled: true
@@ -413,4 +459,20 @@ teleop:
       - { adc_zero: 512.0, deg_per_adc: 0.26393, sign: 1 }
       - { adc_zero: 512.0, deg_per_adc: 0.26393, sign: 1 }
       - { adc_zero: 512.0, deg_per_adc: 0.26393, sign: 1 }
+
+
+# ==============================================================================
+# PERSISTED UI OPTIONS / SETTINGS TAB PREFERENCES
+# ==============================================================================
+options:
+  hardware_mode: "real"       # "simulation" (FakeArmLink) or "real" (Arduino Mega Protocol 2.1)
+  camera_port: "/dev/video0"  # Video4Linux camera device path (e.g. /dev/video0, /dev/video2)
+  show_ros2_twin: true
+  terminal_mode: "four"       # "four", "two", or "none"
+  teach_layout: "auto"        # "auto", "side", or "stack"
+  predictive_guard: true
+  expert_mode: false
+  expert_live_drag: false
+  expert_skip_danger_confirm: false
+  expert_suppress_warnings: false
 

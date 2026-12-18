@@ -17,7 +17,7 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 
 from app.core.gate import CommandGate, SafetyState
-from app.core.kinematics import ArmKinematicParams, ArmKinematics
+from app.core.kinematics import ArmKinematicParams, ArmKinematics, default_ready_angles
 
 logger = logging.getLogger(__name__)
 
@@ -101,7 +101,7 @@ class CollisionCalculator:
         self.kin_a = ArmKinematics(
             ArmKinematicParams(
                 arm_name="arm_a",
-                base_x=-600.0,
+                base_x=-500.0,
                 base_y=0.0,
                 base_z=0.0,
                 base_roll=0.0,
@@ -112,7 +112,7 @@ class CollisionCalculator:
         self.kin_b = ArmKinematics(
             ArmKinematicParams(
                 arm_name="arm_b",
-                base_x=600.0,
+                base_x=500.0,
                 base_y=0.0,
                 base_z=0.0,
                 base_roll=0.0,
@@ -177,8 +177,10 @@ class RosClientBridge:
         self.calc = calc or CollisionCalculator()
 
         self._lock = threading.RLock()
-        self._arm_a_joints: List[float] = [0.0] * 6
-        self._arm_b_joints: List[float] = [0.0] * 6
+        link_a = gate.arm_links.get("arm_a") if gate and hasattr(gate, "arm_links") else None
+        link_b = gate.arm_links.get("arm_b") if gate and hasattr(gate, "arm_links") else None
+        self._arm_a_joints: List[float] = list(getattr(link_a, "current_angles", default_ready_angles("arm_a")))
+        self._arm_b_joints: List[float] = list(getattr(link_b, "current_angles", default_ready_angles("arm_b")))
 
         self._running = False
         self._worker_thread: Optional[threading.Thread] = None

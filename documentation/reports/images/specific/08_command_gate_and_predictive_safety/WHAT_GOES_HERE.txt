@@ -1,0 +1,9 @@
+Drop images for: specific/08_command_gate_and_predictive_safety.md (and .doc)
+============================================================
+
+Suggested filenames (any clear image name works if you only have 1-2 photos,
+or use these exact names for instant automatic placement):
+
+1. sub_08_collision_popup_and_log.png
+   What to capture: Screenshot showing a Predictive Guard collision warning dialog (or Danger confirmation popup) alongside the SYSTEM_SAFETY terminal message explaining why the move was blocked.
+   Caption: Figure 1 — CommandGate blocking an unsafe move before dispatch and logging the exact reason to the Safety terminal channel.

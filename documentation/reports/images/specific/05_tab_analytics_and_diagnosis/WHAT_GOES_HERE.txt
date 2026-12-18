@@ -1,0 +1,13 @@
+Drop images for: specific/05_tab_analytics_and_diagnosis.md (and .doc)
+============================================================
+
+Suggested filenames (any clear image name works if you only have 1-2 photos,
+or use these exact names for instant automatic placement):
+
+1. tab_05_health_diagnosis.png
+   What to capture: Screenshot of Analytics and diagnosis → Health & Diagnosis showing the system status header, Period dropdown, Compile Now button, and the 12 joint diagnosis cards.
+   Caption: Figure 1 — Health & Diagnosis sub-tab comparing early vs. recent averages against rated motor datasheet profiles with plain-English explanations.
+
+2. tab_05_historical_graphs.png
+   What to capture: Screenshot of Analytics and diagnosis → Historical Graphs showing the metric/window/speed selectors, Operation dropdown, scrubber bar, and replayed plots.
+   Caption: Figure 2 — Historical Graphs DVR-style replay allowing fast inspection of any past time window or recorded Delta-Pen operation.

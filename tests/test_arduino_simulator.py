@@ -11,14 +11,16 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from app.core.arm_link import SerialArmLink
 from app.core.protocol import (
-    AchievedResponse,
     AckResponse,
+    ArmState,
+    DoneResponse,
     EnvironmentResponse,
-    FaultResponse,
+    EventResponse,
     MoveJointsCommand,
     PingCommand,
     PongResponse,
     PositionResponse,
+    StatusResponse,
     StopCommand,
 )
 from scripts.arduino_simulator import ArduinoSimulator
@@ -39,8 +41,8 @@ def test_arduino_simulator_serial_link():
 
         time.sleep(0.1)
 
-        # Connect SerialArmLink to the virtual port
-        link = SerialArmLink("arm_a", port=port_a, baudrate=250000, timeout_s=0.1)
+        # Connect SerialArmLink to the virtual port (Protocol 2.1 CRC-8 verified)
+        link = SerialArmLink("arm_a", port=port_a, baudrate=250000, timeout_s=0.1, verify_firmware=True)
         responses = []
         link.add_listener(lambda r: responses.append(r))
 
@@ -64,7 +66,7 @@ def test_arduino_simulator_serial_link():
         pongs = [r for r in responses if isinstance(r, PongResponse)]
         assert len(pongs) >= 1
 
-        # 2. Test Telemetry streaming (POS at 50Hz, ENV at 10Hz)
+        # 2. Test Telemetry streaming (POS at 50Hz, ENV at 10Hz with 24V J2 TB6600 profile)
         pos_packets = [r for r in responses if isinstance(r, PositionResponse)]
         assert len(pos_packets) > 0
         assert len(pos_packets[-1].stepper_angles_deg) == 6
@@ -74,8 +76,9 @@ def test_arduino_simulator_serial_link():
         assert len(env_packets) > 0
         assert len(env_packets[-1].temperatures_c) == 6
         assert len(env_packets[-1].currents_ma) == 6
+        assert env_packets[-1].currents_ma[1] > 1000.0  # J2 NEMA 23 TB6600 holding current
 
-        # 3. Test MoveJ: MOVE -> ACK -> ACHIEVED
+        # 3. Test MoveJ: MOVE -> OK MOVE -> DONE
         move_cmd = MoveJointsCommand(
             seq=101,
             targets_dict={1: 15.0, 2: 20.0},
@@ -88,10 +91,10 @@ def test_arduino_simulator_serial_link():
         acks = [r for r in responses if isinstance(r, AckResponse) and r.seq == 101]
         assert len(acks) >= 1
 
-        # Wait for motion to finish and settle (duration ~0.33s + 0.15s settling = ~0.5s)
-        time.sleep(0.7)
-        achieved = [r for r in responses if isinstance(r, AchievedResponse) and r.seq == 101]
-        assert len(achieved) >= 1
+        # Wait for motion to finish and settle
+        time.sleep(0.9)
+        done = [r for r in responses if isinstance(r, DoneResponse) and r.seq == 101]
+        assert len(done) >= 1
 
         # Stepper angle should now be at target
         assert abs(sim.arms["arm_a"].stepper_angles[0] - 15.0) < 0.5
@@ -124,7 +127,7 @@ def test_arduino_simulator_fault_injection():
 
         time.sleep(0.1)
 
-        link = SerialArmLink("arm_a", port=port_a, baudrate=250000, timeout_s=0.1)
+        link = SerialArmLink("arm_a", port=port_a, baudrate=250000, timeout_s=0.1, verify_firmware=True)
         responses = []
         link.add_listener(lambda r: responses.append(r))
         assert link.connect() is True
@@ -136,7 +139,8 @@ def test_arduino_simulator_fault_injection():
                 link.send(PingCommand(seq=seq))
                 seq += 1
                 time.sleep(0.04)
-        threading.Thread(target=hb_worker, daemon=True).start()
+        hb_thread = threading.Thread(target=hb_worker, daemon=True)
+        hb_thread.start()
 
         # Inject lost steps fault on Joint 2
         with sim.lock:
@@ -144,19 +148,27 @@ def test_arduino_simulator_fault_injection():
             sim.arms["arm_a"].injected_fault_type = "lost_steps"
 
         # Send MOVE command
-        link.send(MoveJointsCommand(seq=202, targets_dict={2: 30.0}, speed_pct=100.0))
+        link.send(MoveJointsCommand(seq=202, targets_dict={2: 30.0}, speed_deg_s=90.0, speed_pct=100.0))
 
         # Wait for motion and settling
-        time.sleep(0.8)
+        time.sleep(0.9)
 
-        # FaultResponse should have been dispatched with joint 2 and LOST_STEPS
-        faults = [r for r in responses if isinstance(r, FaultResponse) and r.joint == 2]
-        assert len(faults) >= 1
-        assert "lost_steps" in faults[0].reason.lower()
+        # Protocol 2.1 EVT FAULT + STATUS FAULT + LOSS should arrive
+        from app.core.protocol import LostStepsResponse
 
-        stop_heartbeat = True
-        link.disconnect()
+        events = [r for r in responses if isinstance(r, EventResponse) and "fault" in r.name.lower()]
+        statuses = [r for r in responses if isinstance(r, StatusResponse) and r.state == ArmState.FAULT]
+        losses = [r for r in responses if isinstance(r, LostStepsResponse)]
+        assert len(events) >= 1 or len(statuses) >= 1
+        assert len(losses) >= 1
+        assert any(r.lost_steps[1] >= 155 for r in losses)
+        if events:
+            assert "lost_steps" in " ".join(events[0].args).lower()
+
     finally:
+        stop_heartbeat = True
+        time.sleep(0.06)
+        link.disconnect()
         sim.cleanup()
 
 

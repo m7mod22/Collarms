@@ -105,7 +105,7 @@ class CollisionMonitorNode(Node):
         self.kin_a = ArmKinematics(
             ArmKinematicParams(
                 arm_name="arm_a",
-                base_x=-250.0,
+                base_x=-500.0,
                 base_y=0.0,
                 base_z=0.0,
                 base_roll=0.0,
@@ -116,7 +116,7 @@ class CollisionMonitorNode(Node):
         self.kin_b = ArmKinematics(
             ArmKinematicParams(
                 arm_name="arm_b",
-                base_x=250.0,
+                base_x=500.0,
                 base_y=0.0,
                 base_z=0.0,
                 base_roll=0.0,

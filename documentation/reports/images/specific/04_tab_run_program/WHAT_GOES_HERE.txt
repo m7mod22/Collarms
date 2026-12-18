@@ -1,0 +1,9 @@
+Drop images for: specific/04_tab_run_program.md (and .doc)
+============================================================
+
+Suggested filenames (any clear image name works if you only have 1-2 photos,
+or use these exact names for instant automatic placement):
+
+1. tab_04_run_program_active.png
+   What to capture: Screenshot of Run program mid-execution showing the Start/Pause/Resume/Stop controls, Loop toggle, cycle counter, and active highlighted rows in both Arm A and Arm B lanes.
+   Caption: Figure 1 — Run Program tab tracking both robotic arms concurrently with live row-by-row highlighting and cycle counting.

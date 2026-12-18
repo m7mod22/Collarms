@@ -1,0 +1,17 @@
+Drop images for: general/01_system_overview_and_architecture.md (and .doc)
+============================================================
+
+Suggested filenames (any clear image name works if you only have 1-2 photos,
+or use these exact names for instant automatic placement):
+
+1. 01_system_full_bench.jpg
+   What to capture: Wide photo of both 6-DOF robotic arms facing each other on the bench, connected to the Ubuntu laptop running Collarms.
+   Caption: Figure 1 — The Collarms dual-arm workcell with both 6-DOF arms sharing a single coordinated workspace.
+
+2. 01_main_window_overview.png
+   What to capture: Full-screen screenshot of Collarms in Simulation Mode (--fake) showing the Top Toolbar, 3D Digital Twin (left), mode tabs (right), and Quad Terminals (bottom).
+   Caption: Figure 2 — The Collarms desktop interface unifying live 3D visualization, control tabs, safety status, and raw serial telemetry.
+
+3. 01_pcb_v2_and_arms_diagram.jpg
+   What to capture: Side-by-side photo of one 24 V PCB v2 carrier board (with Mega 2560 and STM32 Blue Pill mounted) next to a labeled arm joint or workcell origin tape mark.
+   Caption: Figure 3 — One dual-MCU PCB v2 controller drives all six joints, sensors, gripper servo, and Delta-Pen inputs for its arm.

@@ -37,6 +37,15 @@ class MotorHealthStatus(str, Enum):
     FAULTY = "FAULTY"
 
 
+class MotorConditionTrend(str, Enum):
+    """Temporal condition trend comparing early baseline vs. recent window averages."""
+
+    HEALTHIER = "HEALTHIER"
+    STABLE = "STABLE"
+    DEGRADING = "DEGRADING"
+    EXTREMELY_DEGRADING = "EXTREMELY DEGRADING"
+
+
 class SystemHealthStatus(str, Enum):
     """Aggregate health status for the top notification bar."""
 
@@ -44,6 +53,131 @@ class SystemHealthStatus(str, Enum):
     OPERATIONAL = "OPERATIONAL"  # Minor wear, fully safe (GOOD)
     WARNING = "WARNING"          # Approaching thresholds (POOR)
     CRITICAL = "CRITICAL"        # Motor fault, high stall or severe overtemp (FAULTY)
+
+
+@dataclass(frozen=True)
+class MotorDatasheetProfile:
+    """Rated datasheet parameters for one motor joint."""
+
+    joint_id: int
+    model: str
+    nominal_current_ma: float
+    max_current_ma: float
+    nominal_temp_c: float
+    warn_temp_c: float
+    fault_temp_c: float
+    warn_lost_steps_per_hr: float = 10.0
+    fault_lost_steps_per_hr: float = 40.0
+
+
+DEFAULT_MOTOR_DATASHEETS: Dict[int, MotorDatasheetProfile] = {
+    1: MotorDatasheetProfile(1, "NEMA 17 (5 kg.cm)", 1600.0, 2600.0, 55.0, 65.0, 80.0, 10.0, 40.0),
+    2: MotorDatasheetProfile(2, "NEMA 23 (15 kg.cm)", 3500.0, 4500.0, 60.0, 70.0, 85.0, 10.0, 40.0),
+    3: MotorDatasheetProfile(3, "NEMA 17 (5 kg.cm)", 1600.0, 2600.0, 55.0, 65.0, 80.0, 10.0, 40.0),
+    4: MotorDatasheetProfile(4, "NEMA 17 (5 kg.cm)", 1600.0, 2600.0, 55.0, 65.0, 80.0, 10.0, 40.0),
+    5: MotorDatasheetProfile(5, "NEMA 17 (3 kg.cm)", 1200.0, 2000.0, 52.0, 62.0, 78.0, 10.0, 40.0),
+    6: MotorDatasheetProfile(6, "NEMA 17 (3 kg.cm)", 1200.0, 2000.0, 52.0, 62.0, 78.0, 10.0, 40.0),
+}
+
+DIAGNOSIS_PERIOD_SPECS: Dict[str, Tuple[str, float, float]] = {
+    "1d": ("1 Day", 86400.0, 3600.0),          # Compare first hour vs last hour
+    "1w": ("1 Week", 7 * 86400.0, 86400.0),     # Compare first day vs last day
+    "1m": ("1 Month", 30 * 86400.0, 86400.0),   # Compare first day vs last day
+    "3m": ("3 Months", 90 * 86400.0, 86400.0),  # Compare first day vs last day
+    "6m": ("6 Months", 180 * 86400.0, 86400.0), # Compare first day vs last day
+}
+
+
+@dataclass
+class JointDiagnosisReport:
+    """Compiled datasheet + trend health assessment for one joint motor."""
+
+    arm: str
+    joint_id: int
+    motor_model: str
+    period_key: str
+    health_state: MotorHealthStatus
+    condition_trend: MotorConditionTrend
+    why: str
+    baseline_temp_c: float
+    recent_temp_c: float
+    baseline_current_ma: float
+    recent_current_ma: float
+    baseline_lost_steps_hr: float
+    recent_lost_steps_hr: float
+    sample_count: int
+    compiled_at: float
+
+
+@dataclass
+class SystemDiagnosisReport:
+    """Compiled diagnosis summary across all 12 joints."""
+
+    period_key: str
+    compiled_at: float
+    arm_a_status: SystemHealthStatus
+    arm_a_reason: str
+    arm_b_status: SystemHealthStatus
+    arm_b_reason: str
+    overall_status: SystemHealthStatus
+    overall_reason: str
+    joints: Dict[Tuple[str, int], JointDiagnosisReport] = field(default_factory=dict)
+
+
+def load_motor_datasheets(storage: Optional[StorageManager] = None) -> Dict[int, MotorDatasheetProfile]:
+    """Load editable motor datasheet specifications per joint (1..6) from arms.yaml."""
+    profiles = dict(DEFAULT_MOTOR_DATASHEETS)
+    try:
+        cfg = (storage or StorageManager()).load_config()
+        ds_cfg = cfg.get("monitoring", {}).get("motor_datasheets", {}) if isinstance(cfg, dict) else {}
+        if isinstance(ds_cfg, dict):
+            for j_id in range(1, 7):
+                raw = ds_cfg.get(f"joint_{j_id}")
+                if not isinstance(raw, dict):
+                    continue
+                base = profiles[j_id]
+                profiles[j_id] = MotorDatasheetProfile(
+                    joint_id=j_id,
+                    model=str(raw.get("model", base.model)),
+                    nominal_current_ma=float(raw.get("nominal_current_ma", base.nominal_current_ma)),
+                    max_current_ma=float(raw.get("max_current_ma", base.max_current_ma)),
+                    nominal_temp_c=float(raw.get("nominal_temp_c", base.nominal_temp_c)),
+                    warn_temp_c=float(raw.get("warn_temp_c", base.warn_temp_c)),
+                    fault_temp_c=float(raw.get("fault_temp_c", base.fault_temp_c)),
+                    warn_lost_steps_per_hr=float(raw.get("warn_lost_steps_per_hr", base.warn_lost_steps_per_hr)),
+                    fault_lost_steps_per_hr=float(raw.get("fault_lost_steps_per_hr", base.fault_lost_steps_per_hr)),
+                )
+    except Exception as exc:
+        logger.debug(f"Using default motor datasheets: {exc}")
+    return profiles
+
+
+def _metric_sql_expr(metric: str) -> str:
+    if metric == "current":
+        return "AVG(current_ma / 1000.0)"
+    if metric == "temperature":
+        return "AVG(temperature_c)"
+    if metric == "lost_steps":
+        return "SUM(lost_steps)"
+    return "AVG(power_w)"
+
+
+def _sample_metric_val(sample: MotorTelemetrySample, metric: str) -> float:
+    if metric == "current":
+        return sample.current_ma / 1000.0
+    if metric == "temperature":
+        return sample.temperature_c
+    if metric == "lost_steps":
+        return float(sample.lost_steps)
+    return sample.power_w
+
+
+def _aggregate_metric_vals(vals: List[float], metric: str) -> float:
+    if not vals:
+        return 0.0
+    if metric == "lost_steps":
+        return float(sum(vals))
+    return float(sum(vals)) / len(vals)
 
 
 @dataclass
@@ -55,10 +189,11 @@ class MotorTelemetrySample:
     target_deg: float
     actual_deg: float
     current_ma: float
-    voltage_v: float = 12.0
+    voltage_v: float = 24.0
     temperature_c: float = 30.0
     lost_steps: int = 0
     timestamp: float = field(default_factory=time.time)
+    is_real: bool = False
 
     # Motor torque constant (N*m / A), typical for NEMA 17/23 stepper
     KT_NM_PER_A: float = 0.45
@@ -77,39 +212,55 @@ class MotorTelemetrySample:
 
     @property
     def health_status(self) -> MotorHealthStatus:
-        return evaluate_motor_health(self)
+        return evaluate_motor_health(self, enforce_thresholds=True)
 
 
-def evaluate_motor_health(sample: MotorTelemetrySample, enforce_thresholds: bool = False) -> MotorHealthStatus:
-    """Classifies motor health based on temperature, position error, current, and lost steps.
-
-    NOTE: Defaulted to PERFECT per system requirements until custom parameter equations
-    (temperature ranges 25-35°C, current ranges 1.0-1.2A, etc.) are configured.
-    """
+def evaluate_motor_health(
+    sample: MotorTelemetrySample,
+    enforce_thresholds: bool = True,
+    datasheet: Optional[MotorDatasheetProfile] = None,
+) -> MotorHealthStatus:
+    """Classifies motor health against motor-model datasheet limits."""
     if not enforce_thresholds:
         return MotorHealthStatus.PERFECT
 
+    ds = datasheet or DEFAULT_MOTOR_DATASHEETS.get(sample.joint_id, DEFAULT_MOTOR_DATASHEETS[1])
     err = abs(sample.error_deg)
     temp = sample.temperature_c
     current = abs(sample.current_ma)
     lost = sample.lost_steps
 
-    # FAULTY thresholds: overtemp > 80C, severe lost steps >= 10, error >= 2 deg, or high overcurrent
-    if temp >= 80.0 or lost >= 10 or err >= 2.0 or current >= 2400.0:
+    if (
+        temp >= ds.fault_temp_c
+        or lost >= ds.fault_lost_steps_per_hr
+        or err >= 3.0
+        or current >= ds.max_current_ma
+    ):
         return MotorHealthStatus.FAULTY
 
-    # POOR thresholds: warning temp 65-80C, lost steps >= 5, error >= 1 deg, or current >= 1800 mA
-    if temp >= 65.0 or lost >= 5 or err >= 1.0 or current >= 1800.0:
+    if (
+        temp >= ds.warn_temp_c
+        or lost >= ds.warn_lost_steps_per_hr
+        or err >= 1.5
+        or current >= (ds.nominal_current_ma + 0.55 * max(1.0, ds.max_current_ma - ds.nominal_current_ma))
+    ):
         return MotorHealthStatus.POOR
 
-    # GOOD thresholds: warm temp 50-65C, minor lost steps >= 1, error >= 0.3 deg, or current >= 1000 mA
-    if temp >= 50.0 or lost >= 1 or err >= 0.3 or current >= 1000.0:
+    if (
+        temp >= ds.nominal_temp_c
+        or lost >= 2.0
+        or err >= 0.5
+        or current >= ds.nominal_current_ma
+    ):
         return MotorHealthStatus.GOOD
 
     return MotorHealthStatus.PERFECT
 
 
-def evaluate_system_health(statuses: List[MotorHealthStatus], enforce_thresholds: bool = False) -> Tuple[SystemHealthStatus, str]:
+def evaluate_system_health(
+    statuses: List[MotorHealthStatus],
+    enforce_thresholds: bool = True,
+) -> Tuple[SystemHealthStatus, str]:
     """Rolls up motor health statuses to system-wide health level."""
     if not enforce_thresholds:
         return SystemHealthStatus.OPTIMAL, "All 12 joints operating in optimal condition"
@@ -194,7 +345,8 @@ class TelemetryDatabase:
                     temperature_c REAL NOT NULL,
                     torque_nm REAL NOT NULL,
                     lost_steps INTEGER NOT NULL,
-                    health_status TEXT NOT NULL
+                    health_status TEXT NOT NULL,
+                    is_real INTEGER NOT NULL DEFAULT 0
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_telemetry_arm_joint ON telemetry_raw(arm, joint_id, timestamp);
@@ -209,7 +361,8 @@ class TelemetryDatabase:
                     avg_temperature_c REAL NOT NULL,
                     max_temperature_c REAL NOT NULL,
                     max_error_deg REAL NOT NULL,
-                    total_lost_steps INTEGER NOT NULL
+                    total_lost_steps INTEGER NOT NULL,
+                    is_real INTEGER NOT NULL DEFAULT 0
                 );
 
                 CREATE TABLE IF NOT EXISTS cycles (
@@ -235,7 +388,33 @@ class TelemetryDatabase:
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_cycle_samples ON cycle_samples(cycle_id, arm, joint_id);
+
+                CREATE TABLE IF NOT EXISTS health_compilations (
+                    arm TEXT NOT NULL,
+                    joint_id INTEGER NOT NULL,
+                    period_key TEXT NOT NULL,
+                    motor_model TEXT NOT NULL,
+                    health_state TEXT NOT NULL,
+                    condition_trend TEXT NOT NULL,
+                    why TEXT NOT NULL,
+                    baseline_temp_c REAL NOT NULL,
+                    recent_temp_c REAL NOT NULL,
+                    baseline_current_ma REAL NOT NULL,
+                    recent_current_ma REAL NOT NULL,
+                    baseline_lost_steps_hr REAL NOT NULL,
+                    recent_lost_steps_hr REAL NOT NULL,
+                    sample_count INTEGER NOT NULL,
+                    compiled_at REAL NOT NULL,
+                    PRIMARY KEY (arm, joint_id)
+                );
             """)
+            for tbl in ("telemetry_raw", "telemetry_hourly"):
+                cols = {r[1] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
+                if "is_real" not in cols:
+                    conn.execute(f"ALTER TABLE {tbl} ADD COLUMN is_real INTEGER NOT NULL DEFAULT 0")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_telemetry_real_arm_joint ON telemetry_raw(is_real, arm, joint_id, timestamp)"
+            )
 
     def insert_raw_sample(self, sample: MotorTelemetrySample) -> None:
         """Inserts a single telemetry sample into the raw table."""
@@ -260,6 +439,7 @@ class TelemetryDatabase:
                 s.estimated_torque_nm,
                 s.lost_steps,
                 s.health_status.value,
+                1 if s.is_real else 0,
             )
             for s in samples
         ]
@@ -269,8 +449,8 @@ class TelemetryDatabase:
                 INSERT INTO telemetry_raw (
                     timestamp, arm, joint_id, target_deg, actual_deg, error_deg,
                     current_ma, voltage_v, power_w, temperature_c, torque_nm,
-                    lost_steps, health_status
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    lost_steps, health_status, is_real
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 rows,
             )
@@ -300,6 +480,7 @@ class TelemetryDatabase:
                         temperature_c=row["temperature_c"],
                         lost_steps=row["lost_steps"],
                         timestamp=row["timestamp"],
+                        is_real=bool(row["is_real"]) if "is_real" in row.keys() else False,
                     )
                 )
             results.reverse()  # Return in chronological order
@@ -344,17 +525,12 @@ class TelemetryDatabase:
                 return [], []
 
             if joint_id is not None:
-                if metric == "current":
-                    val_expr = "current_ma / 1000.0"
-                elif metric == "temperature":
-                    val_expr = "temperature_c"
-                else:  # power
-                    val_expr = "power_w"
+                val_expr = _metric_sql_expr(metric)
 
                 query = f"""
                     SELECT
                         (CAST((timestamp - ?) / ? AS INTEGER)) AS b_idx,
-                        AVG({val_expr}) AS val
+                        {val_expr} AS val
                     FROM telemetry_raw
                     WHERE arm = ? AND joint_id = ? AND timestamp BETWEEN ? AND ?
                     GROUP BY b_idx
@@ -402,12 +578,15 @@ class TelemetryDatabase:
 
             return x_vals, y_vals
 
-    def get_recorded_time_bounds(self) -> Optional[Tuple[float, float]]:
+    def get_recorded_time_bounds(self, only_real: bool = False) -> Optional[Tuple[float, float]]:
         """Return (min_timestamp, max_timestamp) stored in telemetry_raw, or None if empty."""
+        query = (
+            "SELECT MIN(timestamp), MAX(timestamp) FROM telemetry_raw WHERE is_real = 1"
+            if only_real
+            else "SELECT MIN(timestamp), MAX(timestamp) FROM telemetry_raw"
+        )
         with self._lock, self._get_connection() as conn:
-            row = conn.execute(
-                "SELECT MIN(timestamp), MAX(timestamp) FROM telemetry_raw"
-            ).fetchone()
+            row = conn.execute(query).fetchone()
         if not row or row[0] is None or row[1] is None:
             return None
         return float(row[0]), float(row[1])
@@ -445,7 +624,8 @@ class TelemetryDatabase:
                     joint_id,
                     AVG(current_ma / 1000.0) AS avg_curr_a,
                     AVG(temperature_c) AS avg_temp_c,
-                    AVG(power_w) AS avg_pwr_w
+                    AVG(power_w) AS avg_pwr_w,
+                    SUM(lost_steps) AS sum_lost_steps
                 FROM telemetry_raw
                 WHERE arm = ? AND timestamp BETWEEN ? AND ?
                 GROUP BY b_idx, joint_id
@@ -461,6 +641,8 @@ class TelemetryDatabase:
                         joint_series[j_id][b_idx] = float(row[2])
                     elif metric == "temperature":
                         joint_series[j_id][b_idx] = float(row[3])
+                    elif metric == "lost_steps":
+                        joint_series[j_id][b_idx] = float(row[5])
                     else:
                         joint_series[j_id][b_idx] = float(row[4])
                     total_power[b_idx] += float(row[4])
@@ -485,7 +667,8 @@ class TelemetryDatabase:
                     joint_id,
                     AVG(current_ma / 1000.0) AS avg_curr_a,
                     AVG(temperature_c) AS avg_temp_c,
-                    AVG(power_w) AS avg_pwr_w
+                    AVG(power_w) AS avg_pwr_w,
+                    SUM(lost_steps) AS sum_lost_steps
                 FROM telemetry_raw
                 WHERE arm = ? AND timestamp BETWEEN ? AND ?
                 GROUP BY b_idx, joint_id
@@ -502,6 +685,8 @@ class TelemetryDatabase:
                         j_map[j_id] = float(row[2])
                     elif metric == "temperature":
                         j_map[j_id] = float(row[3])
+                    elif metric == "lost_steps":
+                        j_map[j_id] = float(row[5])
                     else:
                         j_map[j_id] = float(row[4])
                     populated[b_idx] = (j_map, tot_p + float(row[4]))
@@ -640,7 +825,7 @@ class TelemetryDatabase:
                             target_deg=0.0,
                             actual_deg=0.0,
                             current_ma=round(c, 1),
-                            voltage_v=12.0,
+                            voltage_v=24.0,
                             temperature_c=round(t, 1),
                             timestamp=t_stamp,
                         )
@@ -888,7 +1073,7 @@ class TelemetryDatabase:
                 """
                 INSERT INTO telemetry_hourly (
                     hour_start, arm, joint_id, avg_current_ma, max_current_ma,
-                    avg_temperature_c, max_temperature_c, max_error_deg, total_lost_steps
+                    avg_temperature_c, max_temperature_c, max_error_deg, total_lost_steps, is_real
                 )
                 SELECT
                     (CAST(timestamp / 3600 AS INTEGER) * 3600) AS hour_start,
@@ -899,16 +1084,189 @@ class TelemetryDatabase:
                     AVG(temperature_c) AS avg_temperature_c,
                     MAX(temperature_c) AS max_temperature_c,
                     MAX(ABS(error_deg)) AS max_error_deg,
-                    SUM(lost_steps) AS total_lost_steps
+                    SUM(lost_steps) AS total_lost_steps,
+                    is_real
                 FROM telemetry_raw
                 WHERE timestamp < ?
-                GROUP BY hour_start, arm, joint_id
+                GROUP BY hour_start, arm, joint_id, is_real
                 """,
                 (cutoff_time,),
             )
             conn.execute("DELETE FROM telemetry_raw WHERE timestamp < ?", (cutoff_time,))
             conn.commit()
             conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+    def get_joint_time_bounds(
+        self, arm: str, joint_id: int, min_timestamp: float = 0.0, only_real: bool = True
+    ) -> Optional[Tuple[float, float, int]]:
+        """Return (min_ts, max_ts, row_count) for a joint across raw and hourly tables."""
+        real_clause = " AND is_real = 1" if only_real else ""
+        with self._lock, self._get_connection() as conn:
+            raw_row = conn.execute(
+                f"""
+                SELECT MIN(timestamp), MAX(timestamp), COUNT(*)
+                FROM telemetry_raw
+                WHERE arm = ? AND joint_id = ? AND timestamp >= ?{real_clause}
+                """,
+                (arm, joint_id, min_timestamp),
+            ).fetchone()
+            hr_row = conn.execute(
+                f"""
+                SELECT MIN(hour_start), MAX(hour_start), COUNT(*)
+                FROM telemetry_hourly
+                WHERE arm = ? AND joint_id = ? AND hour_start >= ?{real_clause}
+                """,
+                (arm, joint_id, min_timestamp),
+            ).fetchone()
+
+        mins: List[float] = []
+        maxs: List[float] = []
+        total_cnt = 0
+        if raw_row and raw_row[2] and raw_row[2] > 0:
+            mins.append(float(raw_row[0]))
+            maxs.append(float(raw_row[1]))
+            total_cnt += int(raw_row[2])
+        if hr_row and hr_row[2] and hr_row[2] > 0:
+            mins.append(float(hr_row[0]))
+            maxs.append(float(hr_row[1]) + 3600.0)
+            total_cnt += int(hr_row[2])
+        if total_cnt == 0:
+            return None
+        return min(mins), max(maxs), total_cnt
+
+    def query_slice_stats(
+        self,
+        arm: str,
+        joint_id: int,
+        start_time: float,
+        end_time: float,
+        only_real: bool = True,
+    ) -> Optional[Dict[str, float]]:
+        """Return average temp, average abs current, max error, and lost-steps/hr over [start_time, end_time]."""
+        if end_time < start_time:
+            return None
+        real_clause = " AND is_real = 1" if only_real else ""
+        with self._lock, self._get_connection() as conn:
+            row = conn.execute(
+                f"""
+                SELECT
+                    COUNT(*) AS cnt,
+                    AVG(temperature_c) AS avg_temp,
+                    AVG(ABS(current_ma)) AS avg_curr,
+                    MAX(ABS(error_deg)) AS max_err,
+                    SUM(lost_steps) AS sum_lost,
+                    MIN(timestamp) AS t_min,
+                    MAX(timestamp) AS t_max
+                FROM telemetry_raw
+                WHERE arm = ? AND joint_id = ? AND timestamp BETWEEN ? AND ?{real_clause}
+                """,
+                (arm, joint_id, start_time, end_time),
+            ).fetchone()
+
+            if row and row["cnt"] and int(row["cnt"]) > 0:
+                span_hr = max(1.0, (float(row["t_max"]) - float(row["t_min"])) / 3600.0)
+                return {
+                    "count": float(row["cnt"]),
+                    "avg_temp_c": float(row["avg_temp"]),
+                    "avg_current_ma": float(row["avg_curr"]),
+                    "max_error_deg": float(row["max_err"]),
+                    "lost_steps_hr": float(row["sum_lost"] or 0.0) / span_hr,
+                }
+
+            # Fallback to hourly rollups for older 1m/3m/6m windows
+            hr_row = conn.execute(
+                f"""
+                SELECT
+                    COUNT(*) AS cnt,
+                    AVG(avg_temperature_c) AS avg_temp,
+                    AVG(avg_current_ma) AS avg_curr,
+                    MAX(max_error_deg) AS max_err,
+                    SUM(total_lost_steps) AS sum_lost
+                FROM telemetry_hourly
+                WHERE arm = ? AND joint_id = ? AND hour_start BETWEEN ? AND ?{real_clause}
+                """,
+                (arm, joint_id, start_time - 3600.0, end_time),
+            ).fetchone()
+            if hr_row and hr_row["cnt"] and int(hr_row["cnt"]) > 0:
+                span_hr = max(1.0, float(hr_row["cnt"]))
+                return {
+                    "count": float(hr_row["cnt"]),
+                    "avg_temp_c": float(hr_row["avg_temp"]),
+                    "avg_current_ma": float(hr_row["avg_curr"]),
+                    "max_error_deg": float(hr_row["max_err"]),
+                    "lost_steps_hr": float(hr_row["sum_lost"] or 0.0) / span_hr,
+                }
+        return None
+
+    def save_compiled_diagnosis(self, reports: List[JointDiagnosisReport]) -> None:
+        """Persist compiled health diagnosis snapshots across all joints."""
+        if not reports:
+            return
+        rows = [
+            (
+                r.arm,
+                r.joint_id,
+                r.period_key,
+                r.motor_model,
+                r.health_state.value,
+                r.condition_trend.value,
+                r.why,
+                r.baseline_temp_c,
+                r.recent_temp_c,
+                r.baseline_current_ma,
+                r.recent_current_ma,
+                r.baseline_lost_steps_hr,
+                r.recent_lost_steps_hr,
+                r.sample_count,
+                r.compiled_at,
+            )
+            for r in reports
+        ]
+        with self._lock, self._get_connection() as conn:
+            conn.executemany(
+                """
+                INSERT OR REPLACE INTO health_compilations (
+                    arm, joint_id, period_key, motor_model, health_state,
+                    condition_trend, why, baseline_temp_c, recent_temp_c,
+                    baseline_current_ma, recent_current_ma,
+                    baseline_lost_steps_hr, recent_lost_steps_hr,
+                    sample_count, compiled_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                rows,
+            )
+
+    def load_compiled_diagnosis(self) -> List[JointDiagnosisReport]:
+        """Load the most recently compiled joint diagnosis reports."""
+        with self._lock, self._get_connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM health_compilations
+                ORDER BY arm ASC, joint_id ASC
+                """
+            ).fetchall()
+        reports: List[JointDiagnosisReport] = []
+        for row in rows:
+            reports.append(
+                JointDiagnosisReport(
+                    arm=row["arm"],
+                    joint_id=int(row["joint_id"]),
+                    motor_model=row["motor_model"],
+                    period_key=row["period_key"],
+                    health_state=MotorHealthStatus(row["health_state"]),
+                    condition_trend=MotorConditionTrend(row["condition_trend"]),
+                    why=row["why"],
+                    baseline_temp_c=float(row["baseline_temp_c"]),
+                    recent_temp_c=float(row["recent_temp_c"]),
+                    baseline_current_ma=float(row["baseline_current_ma"]),
+                    recent_current_ma=float(row["recent_current_ma"]),
+                    baseline_lost_steps_hr=float(row["baseline_lost_steps_hr"]),
+                    recent_lost_steps_hr=float(row["recent_lost_steps_hr"]),
+                    sample_count=int(row["sample_count"]),
+                    compiled_at=float(row["compiled_at"]),
+                )
+            )
+        return reports
 
 
 class TelemetryManager:
@@ -937,6 +1295,9 @@ class TelemetryManager:
         self._load_config_parameters()
 
         self._uncommitted_samples: List[MotorTelemetrySample] = []
+        self._last_cumulative_lost: Dict[str, int] = {}
+        self._pending_lost_steps: Dict[str, int] = {}
+        self._latest_diagnosis: Optional[SystemDiagnosisReport] = None
         self._recording_enabled: bool = True
         self._last_flush_time = time.time()
         self._running = True
@@ -968,6 +1329,9 @@ class TelemetryManager:
         """Clears all uncommitted telemetry and clears the persistent database."""
         with self._lock:
             self._uncommitted_samples.clear()
+            self._last_cumulative_lost.clear()
+            self._pending_lost_steps.clear()
+            self._latest_diagnosis = None
         self.db.clear_all_history()
 
     @property
@@ -994,6 +1358,35 @@ class TelemetryManager:
     def _cache_key(self, arm: str, joint_id: int) -> str:
         return f"{arm}_{joint_id}"
 
+    def ingest_lost_steps(self, arm: str, cumulative_lost_steps: List[int]) -> List[int]:
+        """Track cumulative lost microsteps from firmware LOSS packets and queue interval deltas."""
+        deltas: List[int] = [0] * 6
+        with self._lock:
+            for idx in range(min(6, len(cumulative_lost_steps))):
+                joint_id = idx + 1
+                key = self._cache_key(arm, joint_id)
+                cur_val = max(0, int(cumulative_lost_steps[idx]))
+                prev_val = self._last_cumulative_lost.get(key)
+                if prev_val is None:
+                    delta = cur_val
+                elif cur_val >= prev_val:
+                    delta = cur_val - prev_val
+                else:
+                    # Board reset counter to 0
+                    delta = cur_val
+                self._last_cumulative_lost[key] = cur_val
+                if delta > 0:
+                    self._pending_lost_steps[key] = self._pending_lost_steps.get(key, 0) + delta
+                deltas[idx] = delta
+        return deltas
+
+    def reset_live_state(self) -> None:
+        """Reset transient live counters when switching between simulation and real hardware."""
+        with self._lock:
+            self._last_cumulative_lost.clear()
+            self._pending_lost_steps.clear()
+            self._cache.clear()
+
     def record_telemetry(
         self,
         arm: str,
@@ -1001,26 +1394,31 @@ class TelemetryManager:
         target_deg: float,
         actual_deg: float,
         current_ma: float,
-        voltage_v: float = 12.0,
+        voltage_v: float = 24.0,
         temperature_c: float = 30.0,
         lost_steps: int = 0,
+        is_real: bool = False,
     ) -> MotorTelemetrySample:
         """Ingests live telemetry from an arm joint (100% non-blocking)."""
-        sample = MotorTelemetrySample(
-            arm=arm,
-            joint_id=joint_id,
-            target_deg=target_deg,
-            actual_deg=actual_deg,
-            current_ma=current_ma,
-            voltage_v=voltage_v,
-            temperature_c=temperature_c,
-            lost_steps=lost_steps,
-        )
         key = self._cache_key(arm, joint_id)
         now = time.time()
 
         with self._lock:
-            # 1. Update in-memory cache immediately for live number cards & health (10 Hz)
+            pending_lost = self._pending_lost_steps.pop(key, 0)
+            total_lost = max(0, int(lost_steps) + pending_lost)
+            sample = MotorTelemetrySample(
+                arm=arm,
+                joint_id=joint_id,
+                target_deg=target_deg,
+                actual_deg=actual_deg,
+                current_ma=current_ma,
+                voltage_v=voltage_v,
+                temperature_c=temperature_c,
+                lost_steps=total_lost,
+                timestamp=now,
+                is_real=bool(is_real),
+            )
+            # 1. Update in-memory cache immediately for live number cards & health
             self._cache[key] = sample
 
             # 2. Rate-limit persistent recording to configured sampling_rate_hz (default: 3 Hz)
@@ -1125,16 +1523,10 @@ class TelemetryManager:
                     for s in self._uncommitted_samples:
                         if s.arm == arm and s.joint_id == joint_id and (start_time <= s.timestamp <= end_time):
                             b_idx = min(num_points - 1, max(0, int((s.timestamp - start_time) / bucket_s)))
-                            if metric == "current":
-                                val = s.current_ma / 1000.0
-                            elif metric == "temperature":
-                                val = s.temperature_c
-                            else:
-                                val = s.power_w
-                            pending_buckets.setdefault(b_idx, []).append(val)
+                            pending_buckets.setdefault(b_idx, []).append(_sample_metric_val(s, metric))
 
                     for b_idx, vals in pending_buckets.items():
-                        y_vals[b_idx] = sum(vals) / len(vals)
+                        y_vals[b_idx] = _aggregate_metric_vals(vals, metric)
                     if (num_points - 1) in pending_buckets:
                         y_vals[-1] = y_vals[num_points - 1]
                 else:
@@ -1153,13 +1545,14 @@ class TelemetryManager:
 
         return x_vals, y_vals
 
-    def get_recorded_time_bounds(self) -> Optional[Tuple[float, float]]:
+    def get_recorded_time_bounds(self, only_real: bool = False) -> Optional[Tuple[float, float]]:
         """Return earliest and latest timestamps across SQLite and uncommitted cache."""
-        bounds = self.db.get_recorded_time_bounds()
+        bounds = self.db.get_recorded_time_bounds(only_real=only_real)
         with self._lock:
-            if self._uncommitted_samples:
-                u_min = min(s.timestamp for s in self._uncommitted_samples)
-                u_max = max(s.timestamp for s in self._uncommitted_samples)
+            uncommitted = [s for s in self._uncommitted_samples if (not only_real or s.is_real)]
+            if uncommitted:
+                u_min = min(s.timestamp for s in uncommitted)
+                u_max = max(s.timestamp for s in uncommitted)
                 if bounds is None:
                     return u_min, u_max
                 return min(bounds[0], u_min), max(bounds[1], u_max)
@@ -1194,12 +1587,7 @@ class TelemetryManager:
                 for s in self._uncommitted_samples:
                     if s.arm == arm and (start_time <= s.timestamp <= end_time):
                         b_idx = min(bins - 1, max(0, int((s.timestamp - start_time) / bucket_s)))
-                        if metric == "current":
-                            m_val = s.current_ma / 1000.0
-                        elif metric == "temperature":
-                            m_val = s.temperature_c
-                        else:
-                            m_val = s.power_w
+                        m_val = _sample_metric_val(s, metric)
                         joint_buckets.setdefault(b_idx, {}).setdefault(s.joint_id, []).append(
                             (m_val, s.power_w)
                         )
@@ -1208,7 +1596,7 @@ class TelemetryManager:
                     total_pwr_bin = 0.0
                     for j_id, pairs in j_map.items():
                         if 1 <= j_id <= 6:
-                            joint_series[j_id][b_idx] = sum(p[0] for p in pairs) / len(pairs)
+                            joint_series[j_id][b_idx] = _aggregate_metric_vals([p[0] for p in pairs], metric)
                             total_pwr_bin += sum(p[1] for p in pairs) / len(pairs)
                     total_power[b_idx] = total_pwr_bin
 
@@ -1247,12 +1635,7 @@ class TelemetryManager:
                 for s in self._uncommitted_samples:
                     if s.arm == arm and (start_time <= s.timestamp <= end_time):
                         b_idx = min(actual_bins - 1, max(0, int((s.timestamp - start_time) / bucket_s)))
-                        if metric == "current":
-                            m_val = s.current_ma / 1000.0
-                        elif metric == "temperature":
-                            m_val = s.temperature_c
-                        else:
-                            m_val = s.power_w
+                        m_val = _sample_metric_val(s, metric)
                         u_buckets.setdefault(b_idx, {}).setdefault(s.joint_id, []).append(
                             (m_val, s.power_w)
                         )
@@ -1262,7 +1645,7 @@ class TelemetryManager:
                     merged_j = dict(existing_j)
                     for j_id, pairs in j_map.items():
                         if 1 <= j_id <= 6:
-                            merged_j[j_id] = sum(p[0] for p in pairs) / len(pairs)
+                            merged_j[j_id] = _aggregate_metric_vals([p[0] for p in pairs], metric)
                     # Recompute total power cleanly across joints in this bucket
                     if metric == "power":
                         tot_p = sum(merged_j.values())
@@ -1294,7 +1677,275 @@ class TelemetryManager:
         """Evaluates health across all active joints in memory."""
         with self._lock:
             statuses = [s.health_status for s in self._cache.values()]
-        return evaluate_system_health(statuses)
+        return evaluate_system_health(statuses, enforce_thresholds=True)
+
+    @staticmethod
+    def _build_joint_diagnosis(
+        arm: str,
+        joint_id: int,
+        period_key: str,
+        ds: MotorDatasheetProfile,
+        baseline: Optional[Dict[str, float]],
+        recent: Optional[Dict[str, float]],
+        total_samples: int,
+        compiled_at: float,
+    ) -> JointDiagnosisReport:
+        """Compute datasheet health state, baseline-vs-recent trend, and human-readable why."""
+        if not recent:
+            return JointDiagnosisReport(
+                arm=arm,
+                joint_id=joint_id,
+                motor_model=ds.model,
+                period_key=period_key,
+                health_state=MotorHealthStatus.PERFECT,
+                condition_trend=MotorConditionTrend.STABLE,
+                why=f"No real-operation telemetry recorded yet (simulation data ignored); calibrated to {ds.model} datasheet limits.",
+                baseline_temp_c=0.0,
+                recent_temp_c=0.0,
+                baseline_current_ma=0.0,
+                recent_current_ma=0.0,
+                baseline_lost_steps_hr=0.0,
+                recent_lost_steps_hr=0.0,
+                sample_count=0,
+                compiled_at=compiled_at,
+            )
+
+        base = baseline or recent
+        r_temp = float(recent["avg_temp_c"])
+        b_temp = float(base["avg_temp_c"])
+        r_curr = float(recent["avg_current_ma"])
+        b_curr = float(base["avg_current_ma"])
+        r_lost = float(recent["lost_steps_hr"])
+        b_lost = float(base["lost_steps_hr"])
+        r_err = float(recent.get("max_error_deg", 0.0))
+
+        # 1. Datasheet health state from recent window metrics
+        probe = MotorTelemetrySample(
+            arm=arm,
+            joint_id=joint_id,
+            target_deg=0.0,
+            actual_deg=r_err,
+            current_ma=r_curr,
+            temperature_c=r_temp,
+            lost_steps=int(round(r_lost)),
+            timestamp=compiled_at,
+        )
+        health_state = evaluate_motor_health(probe, enforce_thresholds=True, datasheet=ds)
+
+        # 2. Temporal condition trend (early slice avg vs recent slice avg)
+        d_temp = r_temp - b_temp
+        d_curr_pct = ((r_curr - b_curr) / max(1.0, ds.nominal_current_ma)) * 100.0
+        d_lost = r_lost - b_lost
+
+        if baseline is None or total_samples < 2:
+            trend = MotorConditionTrend.STABLE
+        elif (
+            d_temp >= 12.0
+            or d_curr_pct >= 25.0
+            or d_lost >= 15.0
+            or r_temp >= ds.fault_temp_c
+            or r_curr >= ds.max_current_ma
+            or r_lost >= ds.fault_lost_steps_per_hr
+        ):
+            trend = MotorConditionTrend.EXTREMELY_DEGRADING
+        elif (
+            d_temp >= 4.0
+            or d_curr_pct >= 10.0
+            or d_lost >= 3.0
+            or (health_state in (MotorHealthStatus.POOR, MotorHealthStatus.FAULTY) and (d_temp > 0 or d_curr_pct > 0 or d_lost > 0))
+        ):
+            trend = MotorConditionTrend.DEGRADING
+        elif (d_temp <= -3.0 or d_curr_pct <= -8.0 or d_lost <= -2.0) and (
+            d_temp < 2.0 and d_curr_pct < 5.0 and d_lost < 1.0
+        ):
+            trend = MotorConditionTrend.HEALTHIER
+        else:
+            trend = MotorConditionTrend.STABLE
+
+        if trend == MotorConditionTrend.EXTREMELY_DEGRADING and health_state in (
+            MotorHealthStatus.PERFECT,
+            MotorHealthStatus.GOOD,
+        ):
+            health_state = MotorHealthStatus.POOR
+
+        # 3. Concise plain-English explanation combining datasheet & trend deltas
+        reasons: List[str] = []
+        if r_temp >= ds.fault_temp_c:
+            reasons.append(f"Temp critical {r_temp:.1f}°C >= {ds.fault_temp_c:.0f}°C datasheet max")
+        elif r_temp >= ds.warn_temp_c:
+            reasons.append(f"Temp elevated {r_temp:.1f}°C (warn {ds.warn_temp_c:.0f}°C)")
+        if abs(d_temp) >= 2.5:
+            verb = "rose" if d_temp > 0 else "cooled"
+            reasons.append(f"Temp {verb} {d_temp:+.1f}°C ({b_temp:.1f}->{r_temp:.1f}°C)")
+
+        if r_curr >= ds.max_current_ma:
+            reasons.append(f"Current at datasheet max {r_curr:.0f} mA")
+        elif abs(d_curr_pct) >= 8.0:
+            verb = "up" if d_curr_pct > 0 else "down"
+            reasons.append(f"Current {verb} {d_curr_pct:+.0f}% ({b_curr:.0f}->{r_curr:.0f} mA)")
+
+        if r_lost >= ds.fault_lost_steps_per_hr:
+            reasons.append(f"Severe step loss {r_lost:.1f}/hr >= {ds.fault_lost_steps_per_hr:.0f}/hr limit")
+        elif abs(d_lost) >= 2.0 or r_lost >= 2.0:
+            reasons.append(f"Lost steps {b_lost:.1f}->{r_lost:.1f}/hr ({d_lost:+.1f}/hr)")
+
+        if not reasons:
+            why = (
+                f"Operating within {ds.model} datasheet limits "
+                f"({r_temp:.1f}°C, {r_curr:.0f} mA, {r_lost:.1f} lost steps/hr); minimal drift"
+            )
+        else:
+            why = "; ".join(reasons)
+
+        return JointDiagnosisReport(
+            arm=arm,
+            joint_id=joint_id,
+            motor_model=ds.model,
+            period_key=period_key,
+            health_state=health_state,
+            condition_trend=trend,
+            why=why,
+            baseline_temp_c=b_temp,
+            recent_temp_c=r_temp,
+            baseline_current_ma=b_curr,
+            recent_current_ma=r_curr,
+            baseline_lost_steps_hr=b_lost,
+            recent_lost_steps_hr=r_lost,
+            sample_count=total_samples,
+            compiled_at=compiled_at,
+        )
+
+    @staticmethod
+    def _assemble_system_report(
+        period_key: str,
+        compiled_at: float,
+        reports: List[JointDiagnosisReport],
+    ) -> SystemDiagnosisReport:
+        joints_map = {(r.arm, r.joint_id): r for r in reports}
+        statuses_a = [joints_map[("arm_a", j)].health_state for j in range(1, 7) if ("arm_a", j) in joints_map]
+        statuses_b = [joints_map[("arm_b", j)].health_state for j in range(1, 7) if ("arm_b", j) in joints_map]
+        real_a_cnt = sum(joints_map[("arm_a", j)].sample_count for j in range(1, 7) if ("arm_a", j) in joints_map)
+        real_b_cnt = sum(joints_map[("arm_b", j)].sample_count for j in range(1, 7) if ("arm_b", j) in joints_map)
+        arm_a_status, arm_a_reason = evaluate_system_health(statuses_a, enforce_thresholds=True)
+        arm_b_status, arm_b_reason = evaluate_system_health(statuses_b, enforce_thresholds=True)
+        overall_status, overall_reason = evaluate_system_health(
+            statuses_a + statuses_b, enforce_thresholds=True
+        )
+        if real_a_cnt == 0:
+            arm_a_reason = "No real-operation telemetry recorded yet (simulation data ignored)"
+        if real_b_cnt == 0:
+            arm_b_reason = "No real-operation telemetry recorded yet (simulation data ignored)"
+        if (real_a_cnt + real_b_cnt) == 0:
+            overall_reason = "No real-operation telemetry recorded yet (simulation data ignored); all 12 joints calibrated to datasheet limits"
+        return SystemDiagnosisReport(
+            period_key=period_key,
+            compiled_at=compiled_at,
+            arm_a_status=arm_a_status,
+            arm_a_reason=arm_a_reason,
+            arm_b_status=arm_b_status,
+            arm_b_reason=arm_b_reason,
+            overall_status=overall_status,
+            overall_reason=overall_reason,
+            joints=joints_map,
+        )
+
+    def compile_health_diagnosis(
+        self,
+        period_key: str = "1d",
+        reference_ts: Optional[float] = None,
+    ) -> SystemDiagnosisReport:
+        """Compile all 12 joints against datasheet limits and baseline-vs-recent history."""
+        if period_key not in DIAGNOSIS_PERIOD_SPECS:
+            period_key = "1d"
+        _, lookback_s, slice_s = DIAGNOSIS_PERIOD_SPECS[period_key]
+
+        # Ensure latest in-memory samples are flushed to SQLite before compiling
+        self.flush()
+
+        compiled_at = float(reference_ts if reference_ts is not None else time.time())
+        bounds = self.get_recorded_time_bounds(only_real=True)
+        end_ts = compiled_at if reference_ts is not None else max(compiled_at, bounds[1]) if bounds else compiled_at
+        lookback_start = end_ts - lookback_s
+        datasheets = load_motor_datasheets()
+
+        reports: List[JointDiagnosisReport] = []
+        for arm in ("arm_a", "arm_b"):
+            for joint_id in range(1, 7):
+                ds = datasheets.get(joint_id, DEFAULT_MOTOR_DATASHEETS[1])
+                j_bounds = self.db.get_joint_time_bounds(
+                    arm, joint_id, min_timestamp=lookback_start, only_real=True
+                )
+                baseline_stats: Optional[Dict[str, float]] = None
+                recent_stats: Optional[Dict[str, float]] = None
+                sample_count = 0
+
+                if j_bounds is not None:
+                    j_min, j_max, sample_count = j_bounds
+                    span = max(0.0, j_max - j_min)
+                    if span >= (slice_s * 1.5):
+                        baseline_stats = self.db.query_slice_stats(
+                            arm, joint_id, j_min, j_min + slice_s, only_real=True
+                        )
+                        recent_stats = self.db.query_slice_stats(
+                            arm, joint_id, max(j_min, j_max - slice_s), j_max, only_real=True
+                        )
+                    elif span >= 20.0 and sample_count >= 2:
+                        mid = j_min + span * 0.5
+                        baseline_stats = self.db.query_slice_stats(
+                            arm, joint_id, j_min, mid, only_real=True
+                        )
+                        recent_stats = self.db.query_slice_stats(
+                            arm, joint_id, mid, j_max, only_real=True
+                        )
+                    else:
+                        recent_stats = self.db.query_slice_stats(
+                            arm, joint_id, j_min, j_max, only_real=True
+                        )
+                else:
+                    cached = self.get_latest_sample(arm, joint_id)
+                    if cached is not None and cached.is_real:
+                        recent_stats = {
+                            "count": 1.0,
+                            "avg_temp_c": cached.temperature_c,
+                            "avg_current_ma": abs(cached.current_ma),
+                            "max_error_deg": abs(cached.error_deg),
+                            "lost_steps_hr": float(cached.lost_steps),
+                        }
+                        sample_count = 1
+
+                reports.append(
+                    self._build_joint_diagnosis(
+                        arm=arm,
+                        joint_id=joint_id,
+                        period_key=period_key,
+                        ds=ds,
+                        baseline=baseline_stats,
+                        recent=recent_stats,
+                        total_samples=sample_count,
+                        compiled_at=compiled_at,
+                    )
+                )
+
+        self.db.save_compiled_diagnosis(reports)
+        sys_report = self._assemble_system_report(period_key, compiled_at, reports)
+        with self._lock:
+            self._latest_diagnosis = sys_report
+        return sys_report
+
+    def get_latest_compiled_diagnosis(self) -> Optional[SystemDiagnosisReport]:
+        """Return latest in-memory or SQLite-persisted diagnosis report, if available."""
+        with self._lock:
+            if self._latest_diagnosis is not None:
+                return self._latest_diagnosis
+        persisted = self.db.load_compiled_diagnosis()
+        if not persisted:
+            return None
+        period_key = persisted[0].period_key
+        compiled_at = max(r.compiled_at for r in persisted)
+        report = self._assemble_system_report(period_key, compiled_at, persisted)
+        with self._lock:
+            self._latest_diagnosis = report
+        return report
 
 
 def load_monitoring_limits(storage: Optional[StorageManager] = None) -> Dict[str, object]:
@@ -1306,30 +1957,47 @@ def load_monitoring_limits(storage: Optional[StorageManager] = None) -> Dict[str
         cfg = {}
 
     mon_cfg = cfg.get("monitoring", {}) if isinstance(cfg, dict) else {}
-    voltage_v = float(mon_cfg.get("voltage_v", 12.0))
+    voltage_v = float(mon_cfg.get("voltage_v", 24.0))
     gl = mon_cfg.get("graph_limits", {})
 
     curr_cfg = gl.get("current", {})
     min_curr_a = float(curr_cfg.get("min_ma", 0.0)) / 1000.0
     max_curr_a = float(curr_cfg.get("max_ma", 3000.0)) / 1000.0
+    max_j2_curr_a = float(curr_cfg.get("j2_max_ma", 4500.0)) / 1000.0
 
     temp_cfg = gl.get("temperature", {})
     y_lim_temp = (float(temp_cfg.get("min_c", 15.0)), float(temp_cfg.get("max_c", 85.0)))
 
     pwr_cfg = gl.get("power", {})
+    auto_pwr = pwr_cfg.get("auto_from_current", True)
     max_motor_w = (
         max_curr_a * voltage_v
-        if pwr_cfg.get("auto_from_current", True)
-        else float(pwr_cfg.get("max_motor_w", 36.0))
+        if auto_pwr
+        else float(pwr_cfg.get("max_motor_w", 72.0))
+    )
+    max_j2_motor_w = (
+        max_j2_curr_a * voltage_v
+        if auto_pwr
+        else float(pwr_cfg.get("j2_max_motor_w", 108.0))
     )
     min_w = float(pwr_cfg.get("min_w", 0.0))
     y_lim_power_motor = (min_w, max_motor_w)
+    y_lim_power_j2 = (min_w, max_j2_motor_w)
     y_lim_power_total = (min_w, float(pwr_cfg.get("max_total_w", 240.0)))
+
+    ls_cfg = gl.get("lost_steps", {})
+    y_lim_lost_steps = (
+        float(ls_cfg.get("min_steps", 0.0)),
+        float(ls_cfg.get("max_steps", 50.0)),
+    )
 
     return {
         "voltage_v": voltage_v,
         "y_lim_current": (min_curr_a, max_curr_a),
+        "y_lim_current_j2": (min_curr_a, max_j2_curr_a),
         "y_lim_temp": y_lim_temp,
         "y_lim_power_motor": y_lim_power_motor,
+        "y_lim_power_j2": y_lim_power_j2,
         "y_lim_power_total": y_lim_power_total,
+        "y_lim_lost_steps": y_lim_lost_steps,
     }

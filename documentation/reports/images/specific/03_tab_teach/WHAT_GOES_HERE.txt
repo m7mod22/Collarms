@@ -1,0 +1,13 @@
+Drop images for: specific/03_tab_teach.md (and .doc)
+============================================================
+
+Suggested filenames (any clear image name works if you only have 1-2 photos,
+or use these exact names for instant automatic placement):
+
+1. tab_03_teach_workspace.png
+   What to capture: Screenshot of the Teach tab showing the Active Arm selector, Add Point / Add Action boxes, both Arm A and Arm B command lanes with sample steps, and the embedded Jog panel.
+   Caption: Figure 1 — Teach tab uniting two-lane program authoring with an embedded manual jog panel for capturing live arm poses.
+
+2. tab_03_edit_command_dialog.png
+   What to capture: Screenshot of the Edit Command dialog (or Deadlock warning dialog) popped up over the Teach table.
+   Caption: Figure 2 — Editing command parameters without breaking UUID-backed cross-arm wait links.

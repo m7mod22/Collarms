@@ -29,8 +29,8 @@ def test_cartesian_jog_buttons_dispatch_motion(qapp):
 
     widget = ArmJogWidget("arm_a", gate=gate, arm_links={"arm_a": arm_a, "arm_b": arm_b})
     try:
-        # Start from a non-singular bent pose so all 6 axes including +Z are reachable
-        initial_angles = [0.0, 30.0, -45.0, 0.0, 0.0, 0.0]
+        # Start from a non-singular bent-up pose within Arm A limits so all 6 axes including +Z are reachable
+        initial_angles = [0.0, -30.0, 45.0, 0.0, 0.0, 0.0]
         widget.current_angles = list(initial_angles)
         widget.spin_cart_step.setValue(10.0)
 

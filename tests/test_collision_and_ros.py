@@ -19,28 +19,25 @@ def gate_setup():
 
 
 class TestCollisionDistanceCalculator:
-    def test_zero_position_clearance(self):
-        # In zero position, Arm A is at X=-250 and Arm B is at X=+250
+    def test_upright_ready_position_clearance(self):
+        # Folded home posture [0, -170, 140, 0, 0, 0] on +/-500 mm bases stays safely > 200 mm apart
+        calc = CollisionCalculator()
+        joints_a = [0.0, -170.0, 140.0, 0.0, 0.0, 0.0]
+        joints_b = [0.0, -170.0, 140.0, 0.0, 0.0, 0.0]
+
+        distance_mm = calc.compute_minimum_distance_mm(joints_a, joints_b)
+        assert distance_mm > 200.0
+
+    def test_reaching_towards_each_other(self):
+        # Both arms stretched flat horizontal at 0 deg from +/-500 mm bases cross/collide
         calc = CollisionCalculator()
         joints_a = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
         joints_b = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 
         distance_mm = calc.compute_minimum_distance_mm(joints_a, joints_b)
-        # Should be comfortably safe (> 200 mm)
-        assert distance_mm > 200.0
-
-    def test_reaching_towards_each_other(self):
-        # Both arms pitch forward towards table center (X=0)
-        calc = CollisionCalculator()
-        # Arm A reaches +X (pitch forward)
-        joints_a = [0.0, 50.0, -20.0, 0.0, 0.0, 0.0]
-        # Arm B faces Arm A (yaw=180) and pitches forward towards -X
-        joints_b = [0.0, 50.0, -20.0, 0.0, 0.0, 0.0]
-
-        distance_mm = calc.compute_minimum_distance_mm(joints_a, joints_b)
         state = calc.evaluate_safety_state(distance_mm)
-        assert isinstance(state, SafetyState)
-        assert distance_mm < 200.0
+        assert state == SafetyState.STOP
+        assert distance_mm < 50.0
 
 
 class TestRosClientBridge:
@@ -49,11 +46,10 @@ class TestRosClientBridge:
         bridge = RosClientBridge(gate=gate, enable_ros=False)
         bridge.start()
 
-        # Update joint states
-        bridge.update_joint_positions("arm_a", [0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
-        bridge.update_joint_positions("arm_b", [0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+        # Home/start poses
+        bridge.update_joint_positions("arm_a", [0.0, -170.0, 140.0, 0.0, 0.0, 0.0])
+        bridge.update_joint_positions("arm_b", [0.0, -170.0, 140.0, 0.0, 0.0, 0.0])
 
-        # Step evaluation
         bridge.step_evaluation()
 
         assert gate.safety_state == SafetyState.SAFE

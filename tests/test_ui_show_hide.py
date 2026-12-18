@@ -357,3 +357,144 @@ def test_normal_mode_slider_midmove_gate_and_revert(qapp, window_fixture):
     win.gate.set_collision_predictor(None)
 
 
+def test_options_persistence_across_window_restarts(qapp):
+    """Options selected in Show & Hide / Safety Options persist across MainWindow restarts."""
+    arm_a1 = FakeArmLink("arm_a")
+    arm_b1 = FakeArmLink("arm_b")
+    gate1 = CommandGate(arm_links={"arm_a": arm_a1, "arm_b": arm_b1})
+    win1 = MainWindow(gate=gate1, arm_links={"arm_a": arm_a1, "arm_b": arm_b1})
+    win1.show()
+
+    opts1 = win1.show_hide_mode
+    opts1.radio_ros_hide.setChecked(True)
+    opts1.radio_term_2.setChecked(True)
+    opts1.radio_teach_stack.setChecked(True)
+    opts1.predictive_guard_chk.setChecked(False)
+    opts1.expert_live_drag_chk.setChecked(True)
+    win1.close()
+
+    # Open a brand-new MainWindow sharing the same isolated StorageManager
+    arm_a2 = FakeArmLink("arm_a")
+    arm_b2 = FakeArmLink("arm_b")
+    gate2 = CommandGate(arm_links={"arm_a": arm_a2, "arm_b": arm_b2})
+    win2 = MainWindow(gate=gate2, arm_links={"arm_a": arm_a2, "arm_b": arm_b2})
+    win2.show()
+
+    opts2 = win2.show_hide_mode
+    assert opts2.radio_ros_hide.isChecked() is True
+    assert win2.twin_view.isVisible() is False
+    assert opts2.radio_term_2.isChecked() is True
+    assert win2.terminal_preference == "two"
+    assert opts2.radio_teach_stack.isChecked() is True
+    assert win2.teach_mode.content_splitter.orientation() == Qt.Vertical
+    assert opts2.predictive_guard_chk.isChecked() is False
+    assert win2.gate.is_predictive_guard_enabled is False
+    assert opts2.expert_live_drag_chk.isChecked() is True
+    assert win2.gate.is_expert_live_drag_enabled is True
+    win2.close()
+    for link in list(arm_a1, arm_b1, arm_a2, arm_b2) if False else (arm_a1, arm_b1, arm_a2, arm_b2):
+        link.disconnect()
+
+
+def test_simulation_vs_real_hardware_mode_switch_no_silent_fallback(qapp, window_fixture):
+    """Toggling Real Operation uses SerialArmLink without falling back to FakeArmLink."""
+    from app.core.arm_link import SerialArmLink
+    from app.core.protocol import MoveJointsCommand
+    from app.core.storage import get_storage
+
+    win = window_fixture
+    opts = win.show_hide_mode
+
+    try:
+        # Starts in Simulation Mode because window_fixture uses FakeArmLink
+        assert opts.radio_mode_sim.isChecked() is True
+        assert win.is_real_hardware_mode() is False
+        win.arm_links["arm_a"].connect()
+        ok_sim, _ = win.gate.submit_command("arm_a", MoveJointsCommand([10.0, -90.0, 0.0, 0.0, 0.0, 0.0]))
+        assert ok_sim is True
+
+        # Point serial ports at non-existent devices and switch to Real Operation
+        cfg = get_storage().load_config()
+        cfg["serial"]["arm_a"]["port"] = "/dev/ttyNONEXISTENT_A"
+        cfg["serial"]["arm_b"]["port"] = "/dev/ttyNONEXISTENT_B"
+        get_storage().save_config(cfg)
+
+        opts.radio_mode_real.setChecked(True)
+        assert win.is_real_hardware_mode() is True
+        assert isinstance(win.arm_links["arm_a"], SerialArmLink)
+        assert isinstance(win.arm_links["arm_b"], SerialArmLink)
+        assert win.arm_links["arm_a"].is_connected is False
+        assert get_storage().load_options()["hardware_mode"] == "real"
+
+        # Real mode without hardware must reject motion rather than falling back to simulation
+        ok_real, reason = win.gate.submit_command("arm_a", MoveJointsCommand([10.0, 0.0, 0.0, 0.0, 0.0, 0.0]))
+        assert ok_real is False
+        assert "not connected" in reason.lower()
+
+        # Toggle back to Simulation Mode: FakeArmLink reconnects and works without hardware
+        opts.radio_mode_sim.setChecked(True)
+        assert win.is_real_hardware_mode() is False
+        assert isinstance(win.arm_links["arm_a"], FakeArmLink)
+        assert win.arm_links["arm_a"].is_connected is True
+        assert get_storage().load_options()["hardware_mode"] == "sim"
+    finally:
+        for link in list(win.arm_links.values()):
+            link.disconnect()
+
+
+def test_options_device_ports_arm_a_arm_b_and_camera(qapp):
+    """Arm A port, Arm B port, and Camera port are selectable in Options, persisted, and wired live."""
+    from app.core.arm_link import SerialArmLink
+    from app.core.storage import get_storage
+
+    arm_a1 = FakeArmLink("arm_a")
+    arm_b1 = FakeArmLink("arm_b")
+    gate1 = CommandGate(arm_links={"arm_a": arm_a1, "arm_b": arm_b1})
+    win1 = MainWindow(gate=gate1, arm_links={"arm_a": arm_a1, "arm_b": arm_b1})
+    try:
+        opts1 = win1.show_hide_mode
+        assert opts1.sub_tabs.tabText(0) == "Show & Hide"
+        assert opts1.sub_tabs.tabText(1) == "Safety Options"
+        assert opts1.sub_tabs.tabText(2) == "Hardware & Ports"
+        assert opts1.sub_tabs.widget(2).isAncestorOf(opts1.combo_port_a)
+        assert opts1.sub_tabs.widget(2).isAncestorOf(opts1.radio_mode_real)
+
+        opts1.combo_port_a.setEditText("/dev/ttyUSB7")
+        opts1._on_serial_ports_changed()
+        opts1.combo_port_b.setEditText("/dev/ttyUSB8")
+        opts1._on_serial_ports_changed()
+        opts1.combo_camera_port.setEditText("/dev/video5")
+        opts1._on_camera_port_changed()
+
+        assert get_storage().load_serial_ports() == {"arm_a": "/dev/ttyUSB7", "arm_b": "/dev/ttyUSB8"}
+        assert get_storage().load_options()["camera_port"] == "/dev/video5"
+        assert win1.twin_view.camera_view.camera_port == "/dev/video5"
+
+        # Switching to Real mode connects SerialArmLink using those chosen ports
+        opts1.radio_mode_real.setChecked(True)
+        assert isinstance(win1.arm_links["arm_a"], SerialArmLink)
+        assert win1.arm_links["arm_a"].port == "/dev/ttyUSB7"
+        assert win1.arm_links["arm_b"].port == "/dev/ttyUSB8"
+        assert win1.terminal_panel.port_selector_a.currentText() == "/dev/ttyUSB7"
+        assert win1.terminal_panel.port_selector_b.currentText() == "/dev/ttyUSB8"
+    finally:
+        for link in list(win1.arm_links.values()):
+            link.disconnect()
+        win1.close()
+
+    # Re-open MainWindow and confirm ports are restored in Settings & Camera view
+    arm_a2 = FakeArmLink("arm_a")
+    arm_b2 = FakeArmLink("arm_b")
+    gate2 = CommandGate(arm_links={"arm_a": arm_a2, "arm_b": arm_b2})
+    win2 = MainWindow(gate=gate2, arm_links={"arm_a": arm_a2, "arm_b": arm_b2})
+    try:
+        opts2 = win2.show_hide_mode
+        assert opts2.combo_port_a.currentText() == "/dev/ttyUSB7"
+        assert opts2.combo_port_b.currentText() == "/dev/ttyUSB8"
+        assert opts2.combo_camera_port.currentText() == "/dev/video5"
+        assert win2.twin_view.camera_view.camera_port == "/dev/video5"
+    finally:
+        win2.close()
+
+
+

@@ -29,6 +29,7 @@ from PySide6.QtWidgets import QApplication
 from app.core import storage
 from app.core.arm_link import BaseArmLink, FakeArmLink, SerialArmLink
 from app.core.gate import CommandGate
+from app.core.kinematics import default_ready_angles
 from app.ui.main_window import MainWindow
 
 logging.basicConfig(
@@ -77,52 +78,55 @@ def main() -> int:
     args = parse_args()
     logger.info("Initializing Collarms Control System...")
 
-    # 1. Load Configuration
+    # 1. Load Configuration & Persisted Options
     config = storage.load_config()
+    options = storage.load_options()
     serial_cfg = config.get("serial", {})
     safety_cfg = config.get("safety", {})
     slow_speed_scale = float(safety_cfg.get("slow_speed_scale", 0.3))
 
     port_a = args.port_a or serial_cfg.get("arm_a", {}).get("port", "/dev/ttyACM0")
     port_b = args.port_b or serial_cfg.get("arm_b", {}).get("port", "/dev/ttyACM1")
-    baud_a = int(serial_cfg.get("arm_a", {}).get("baudrate", 115200))
-    baud_b = int(serial_cfg.get("arm_b", {}).get("baudrate", 115200))
+    baud_a = int(serial_cfg.get("arm_a", {}).get("baudrate", 250000))
+    baud_b = int(serial_cfg.get("arm_b", {}).get("baudrate", 250000))
 
-    # 2. Instantiate Hardware Links
+    # 2. Instantiate Hardware Links strictly according to Simulation vs Real mode (no silent fallback)
     arm_links: dict[str, BaseArmLink] = {}
+    use_simulation = bool(args.fake) or (options.get("hardware_mode", "real") == "sim")
 
-    if args.fake:
-        logger.info("Starting in FAKE / SIMULATION mode (--fake).")
-        arm_links["arm_a"] = FakeArmLink("arm_a")
-        arm_links["arm_b"] = FakeArmLink("arm_b")
-    else:
-        logger.info(f"Connecting to hardware: Arm A -> {port_a}, Arm B -> {port_b}")
-        link_a = SerialArmLink("arm_a", port=port_a, baudrate=baud_a)
-        link_b = SerialArmLink("arm_b", port=port_b, baudrate=baud_b)
-
-        # Attempt to connect; if ports don't exist, offer fallback to fake simulation
-        connected_a = link_a.connect()
-        connected_b = link_b.connect()
-
-        if not connected_a or not connected_b:
-            logger.warning(
-                "Hardware serial ports not found or failed to connect. Falling back to FakeArmLink simulation."
-            )
-            link_a.disconnect()
-            link_b.disconnect()
-            arm_links["arm_a"] = FakeArmLink("arm_a")
-            arm_links["arm_b"] = FakeArmLink("arm_b")
-        else:
-            arm_links["arm_a"] = link_a
-            arm_links["arm_b"] = link_b
-
-    # Ensure links are connected
-    for name, link in arm_links.items():
-        if not link.is_connected:
+    if use_simulation:
+        logger.info("Starting in SIMULATION mode (FakeArmLink; no hardware required).")
+        arm_links["arm_a"] = FakeArmLink("arm_a", initial_angles=default_ready_angles("arm_a"))
+        arm_links["arm_b"] = FakeArmLink("arm_b", initial_angles=default_ready_angles("arm_b"))
+        for link in arm_links.values():
             link.connect()
+    else:
+        logger.info(f"Starting in REAL OPERATION mode: Arm A -> {port_a}@{baud_a}, Arm B -> {port_b}@{baud_b}")
+        link_a = SerialArmLink("arm_a", port=port_a, baudrate=baud_a, verify_firmware=True)
+        link_b = SerialArmLink("arm_b", port=port_b, baudrate=baud_b, verify_firmware=True)
+        ok_a = link_a.connect()
+        ok_b = link_b.connect()
+        if not ok_a or not ok_b:
+            logger.warning(
+                "Real Operation mode active with disconnected hardware "
+                f"(Arm A connected={ok_a}, Arm B connected={ok_b}). "
+                "Motion commands will stay blocked until Arduino Mega + Protocol 2.1 firmware connect "
+                "or Simulation mode is selected in Options."
+            )
+        arm_links["arm_a"] = link_a
+        arm_links["arm_b"] = link_b
 
-    # 3. Create Command Gate
+    # 3. Create Command Gate and load joint limits from config if provided
     gate = CommandGate(arm_links=arm_links, slow_speed_scale=slow_speed_scale)
+    arms_cfg = config.get("arms", {}) if isinstance(config, dict) else {}
+    for arm_key in ("arm_a", "arm_b"):
+        joints_cfg = arms_cfg.get(arm_key, {}).get("joints") if isinstance(arms_cfg.get(arm_key), dict) else None
+        if isinstance(joints_cfg, list) and len(joints_cfg) >= 6:
+            limits = [
+                (float(j.get("min_deg", -200.0)), float(j.get("max_deg", 200.0)))
+                for j in joints_cfg[:6]
+            ]
+            gate.set_joint_limits(arm_key, limits)
 
     # 4. Initialize Qt Application
     app = QApplication(sys.argv)

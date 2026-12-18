@@ -1,0 +1,9 @@
+Drop images for: specific/12_telemetry_database_storage_and_deployment.md (and .doc)
+============================================================
+
+Suggested filenames (any clear image name works if you only have 1-2 photos,
+or use these exact names for instant automatic placement):
+
+1. sub_12_tests_and_launcher.png
+   What to capture: Screenshot of a terminal showing ./run_tests.sh passing cleanly (or the Collarms desktop icon alongside the terminal launcher command collarms --fake).
+   Caption: Figure 1 — Portable one-command installation verified automatically by Collarms's headless test suite.

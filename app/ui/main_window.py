@@ -37,8 +37,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.core.arm_link import BaseArmLink
+from app.core.arm_link import BaseArmLink, FakeArmLink, SerialArmLink
 from app.core.gate import CommandGate, SafetyState
+from app.core.kinematics import default_ready_angles
+from app.core.storage import get_storage
 from app.core.protocol import (
     ArmState,
     DeltaControllerResponse,
@@ -79,6 +81,7 @@ class MainWindow(QMainWindow):
 
         self._closing = False
         self.signals = BridgeSignals(self)
+        self._load_configured_joint_limits()
         self._init_backend_hooks()
 
         self.setWindowTitle("Collarms")
@@ -119,6 +122,22 @@ class MainWindow(QMainWindow):
     # Backend Bridge Wiring
     # --------------------------------------------------------------------------
 
+    def _load_configured_joint_limits(self) -> None:
+        """Apply joint limits from arms.yaml onto CommandGate when present."""
+        try:
+            cfg = get_storage().load_config()
+            arms_cfg = cfg.get("arms", {}) if isinstance(cfg, dict) else {}
+            for arm_key in ("arm_a", "arm_b"):
+                joints_cfg = arms_cfg.get(arm_key, {}).get("joints") if isinstance(arms_cfg.get(arm_key), dict) else None
+                if isinstance(joints_cfg, list) and len(joints_cfg) >= 6:
+                    limits = [
+                        (float(j.get("min_deg", -200.0)), float(j.get("max_deg", 200.0)))
+                        for j in joints_cfg[:6]
+                    ]
+                    self.gate.set_joint_limits(arm_key, limits)
+        except Exception as exc:
+            logger.debug(f"Could not load configured joint limits: {exc}")
+
     def _init_backend_hooks(self) -> None:
         """Connect gate and arm link callbacks to Qt signals."""
         def on_gate_change(state: SafetyState, estop: bool, min_dist: float) -> None:
@@ -131,6 +150,16 @@ class MainWindow(QMainWindow):
         self._gate_listener = on_gate_change
         self.gate.add_listener(on_gate_change)
 
+        self._link_listeners = []
+        self._attach_arm_link_listeners()
+
+    def _attach_arm_link_listeners(self) -> None:
+        """Attach Qt signal bridge listeners to the current self.arm_links."""
+        for link, handler in getattr(self, "_link_listeners", []):
+            try:
+                link.remove_listener(handler)
+            except Exception:
+                pass
         self._link_listeners = []
         for arm_name, link in self.arm_links.items():
             def make_handler(name: str):
@@ -172,6 +201,9 @@ class MainWindow(QMainWindow):
 
         from app.ui.widgets.twin_view import TwinViewWidget
         self.twin_view = TwinViewWidget(gate=self.gate, arm_links=self.arm_links, parent=self)
+        self.twin_view.camera_fullscreen_changed.connect(self.set_camera_fullscreen)
+        self._camera_fullscreen_active: bool = False
+        self._camera_fs_saved_state: Optional[dict] = None
         self.middle_splitter.addWidget(self.twin_view)
 
         self.mode_tabs = QTabWidget()
@@ -187,6 +219,14 @@ class MainWindow(QMainWindow):
         # 4. Bottom Quad-Terminals Lower Panel (Section 4 of spec)
         from app.ui.widgets.terminal_panel import QuadTerminalPanel
         self.terminal_panel = QuadTerminalPanel(gate=self.gate, arm_links=self.arm_links, parent=self)
+        self.terminal_panel.set_layout_mode(self.terminal_preference)
+        self._sync_terminal_port_selectors()
+        self.terminal_panel.port_selector_a.currentTextChanged.connect(
+            lambda txt: self._on_terminal_port_changed("arm_a", txt)
+        )
+        self.terminal_panel.port_selector_b.currentTextChanged.connect(
+            lambda txt: self._on_terminal_port_changed("arm_b", txt)
+        )
         self.terminal_view = self.terminal_panel.term_top_a.editor  # fallback reference for logs
         self.main_vertical_splitter.addWidget(self.terminal_panel)
         self.main_vertical_splitter.setStretchFactor(0, 4)
@@ -230,7 +270,7 @@ class MainWindow(QMainWindow):
         # 3. Dedicated Direct Homing Action Buttons
         self.btn_home_all = QPushButton("🏠 Home All")
         self.btn_home_all.setObjectName("homeButton")
-        self.btn_home_all.setToolTip("Sequentially home both Arm A and Arm B to 0°")
+        self.btn_home_all.setToolTip("Sequentially home both Arm A and Arm B to folded home posture")
         self.btn_home_all.clicked.connect(self._on_home_all_clicked)
         toolbar.addWidget(self.btn_home_all)
 
@@ -307,6 +347,15 @@ class MainWindow(QMainWindow):
 
         toolbar.addSeparator()
 
+        # 6b. Hardware / Simulation Mode Indicator
+        self.hardware_mode_badge = QLabel("SIM")
+        self.hardware_mode_badge.setAlignment(Qt.AlignCenter)
+        self.hardware_mode_badge.setMinimumWidth(92)
+        toolbar.addWidget(self.hardware_mode_badge)
+        self._update_hardware_mode_badge()
+
+        toolbar.addSeparator()
+
         # 7. Live System Date & Time Clock
         self.lbl_live_clock = QLabel(datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
         self.lbl_live_clock.setAlignment(Qt.AlignCenter)
@@ -353,6 +402,9 @@ class MainWindow(QMainWindow):
             parent=self,
         )
         self.mode_tabs.addTab(self.analytics_mode, "Analytics and diagnosis")
+        self.analytics_mode.diagnosis_compiled.connect(self._on_diagnosis_compiled)
+        if self.analytics_mode.latest_report is not None:
+            self._on_diagnosis_compiled(self.analytics_mode.latest_report)
         self.show_hide_mode = ShowHideMode(main_window=self, parent=self)
         self.mode_tabs.addTab(self.show_hide_mode, "Options")
 
@@ -524,39 +576,48 @@ class MainWindow(QMainWindow):
                 "E-STOP ENGAGED (CLICK TO CLEAR)" if actual_estop else "EMERGENCY STOP"
             )
 
+    @Slot(object)
+    def _on_diagnosis_compiled(self, report: object) -> None:
+        """Sync top toolbar Arm A/B health badges and Monitor motor cards from compiled diagnosis."""
+        if report is None:
+            return
+        for arm_name, status in (
+            ("arm_a", getattr(report, "arm_a_status", SystemHealthStatus.OPTIMAL)),
+            ("arm_b", getattr(report, "arm_b_status", SystemHealthStatus.OPTIMAL)),
+        ):
+            badge = getattr(self, "arm_a_health_badge", None) if arm_name == "arm_a" else getattr(self, "arm_b_health_badge", None)
+            if badge is None:
+                continue
+            target_text = (
+                "Perfect"
+                if status == SystemHealthStatus.OPTIMAL
+                else "Good"
+                if status == SystemHealthStatus.OPERATIONAL
+                else "Poor"
+                if status == SystemHealthStatus.WARNING
+                else "Faulty"
+            )
+            if badge.text() != target_text:
+                badge.setText(target_text)
+                if status == SystemHealthStatus.OPTIMAL:
+                    badge.setStyleSheet("background-color: #1c4532; color: #48bb78; border: 1px solid #2f855a; border-radius: 6px; padding: 4px 8px; font-weight: 700; font-size: 11px;")
+                elif status == SystemHealthStatus.OPERATIONAL:
+                    badge.setStyleSheet("background-color: #22543d; color: #68d391; border: 1px solid #38a169; border-radius: 6px; padding: 4px 8px; font-weight: 700; font-size: 11px;")
+                elif status == SystemHealthStatus.WARNING:
+                    badge.setStyleSheet("background-color: #744210; color: #ecc94b; border: 1px solid #d69e2e; border-radius: 6px; padding: 4px 8px; font-weight: 700; font-size: 11px;")
+                else:
+                    badge.setStyleSheet("background-color: #742a2a; color: #f56565; border: 1px solid #e53e3e; border-radius: 6px; padding: 4px 8px; font-weight: 700; font-size: 11px;")
+
+        if hasattr(self, "monitor_mode") and hasattr(self.monitor_mode, "apply_compiled_health"):
+            self.monitor_mode.apply_compiled_health(report)
+
     @Slot(str, object)
     def _on_telemetry_received(self, arm_name: str, response: ResponseType) -> None:
         # 1. Forward to TwinViewWidget
         if hasattr(self, "twin_view"):
             self.twin_view.on_telemetry(arm_name, response)
 
-        # 2. Forward to AnalyticsMode and update independent Arm A & Arm B health badges
-        if hasattr(self, "analytics_mode"):
-            self.analytics_mode.on_telemetry(arm_name, response)
-            arm_samples = self.analytics_mode._samples.get(arm_name, [])
-            if arm_samples:
-                statuses = [s.health_status for s in arm_samples]
-                status, _ = evaluate_system_health(statuses)
-                badge = getattr(self, "arm_a_health_badge", None) if arm_name == "arm_a" else getattr(self, "arm_b_health_badge", None)
-                if badge is not None:
-                    target_text = "Perfect" if status == SystemHealthStatus.OPTIMAL else (
-                        "Good" if status == SystemHealthStatus.OPERATIONAL else (
-                            "Poor" if status == SystemHealthStatus.WARNING else "Faulty"
-                        )
-                    )
-                    # Only recompute style if badge state actually changed
-                    if badge.text() != target_text:
-                        badge.setText(target_text)
-                        if status == SystemHealthStatus.OPTIMAL:
-                            badge.setStyleSheet("background-color: #1c4532; color: #48bb78; border: 1px solid #2f855a; border-radius: 6px; padding: 4px 8px; font-weight: 700; font-size: 11px;")
-                        elif status == SystemHealthStatus.OPERATIONAL:
-                            badge.setStyleSheet("background-color: #22543d; color: #68d391; border: 1px solid #38a169; border-radius: 6px; padding: 4px 8px; font-weight: 700; font-size: 11px;")
-                        elif status == SystemHealthStatus.WARNING:
-                            badge.setStyleSheet("background-color: #744210; color: #ecc94b; border: 1px solid #d69e2e; border-radius: 6px; padding: 4px 8px; font-weight: 700; font-size: 11px;")
-                        else:
-                            badge.setStyleSheet("background-color: #742a2a; color: #f56565; border: 1px solid #e53e3e; border-radius: 6px; padding: 4px 8px; font-weight: 700; font-size: 11px;")
-
-        # 3. Forward to MonitorMode
+        # 2. Forward to MonitorMode (telemetry recording & live numbers/graphs)
         if hasattr(self, "monitor_mode") and hasattr(self.monitor_mode, "on_telemetry"):
             self.monitor_mode.on_telemetry(arm_name, response)
 
@@ -566,21 +627,24 @@ class MainWindow(QMainWindow):
                 self._update_arm_state_badge(arm_name, link.state)
 
             angles = response.encoder_angles_deg or response.stepper_angles_deg
-            if hasattr(self, "ros_bridge") and self.ros_bridge is not None and angles:
-                self.ros_bridge.update_joint_positions(arm_name, angles)
+            if angles:
+                if hasattr(self, "ros_bridge") and self.ros_bridge is not None and all(v is not None for v in angles[:6]):
+                    self.ros_bridge.update_joint_positions(arm_name, angles)
 
-            manual_widget = getattr(self, "manual_jog_mode", getattr(self, "manual_mode", None))
-            if manual_widget and hasattr(manual_widget, "on_telemetry"):
-                manual_widget.on_telemetry(arm_name, angles)
-            if hasattr(self, "teach_mode") and hasattr(self.teach_mode, "on_telemetry"):
-                self.teach_mode.on_telemetry(arm_name, angles)
+                manual_widget = getattr(self, "manual_jog_mode", getattr(self, "manual_mode", None))
+                if manual_widget and hasattr(manual_widget, "on_telemetry"):
+                    manual_widget.on_telemetry(arm_name, angles)
+                if hasattr(self, "teach_mode") and hasattr(self.teach_mode, "on_telemetry"):
+                    self.teach_mode.on_telemetry(arm_name, angles)
 
-            labels = getattr(self, "arm_a_pos_labels", []) if arm_name == "arm_a" else getattr(self, "arm_b_pos_labels", [])
-            if labels:
-                for i in range(min(len(labels), len(angles))):
-                    txt = f"{angles[i]:.1f}°"
-                    if labels[i].text() != txt:
-                        labels[i].setText(txt)
+                labels = getattr(self, "arm_a_pos_labels", []) if arm_name == "arm_a" else getattr(self, "arm_b_pos_labels", [])
+                if labels:
+                    for i in range(min(len(labels), len(angles))):
+                        if angles[i] is None:
+                            continue
+                        txt = f"{angles[i]:.1f}°"
+                        if labels[i].text() != txt:
+                            labels[i].setText(txt)
 
         elif isinstance(response, DeltaControllerResponse):
             manual_widget = getattr(self, "manual_jog_mode", getattr(self, "manual_mode", None))
@@ -592,10 +656,6 @@ class MainWindow(QMainWindow):
             # Log significant status changes
             if response.state == ArmState.FAULT:
                 self._log_message(f"[{arm_name.upper()}] FAULT: {response.message} (code {response.fault_code.value})")
-                badge = getattr(self, "arm_a_health_badge", None) if arm_name == "arm_a" else getattr(self, "arm_b_health_badge", None)
-                if badge is not None:
-                    badge.setText("Faulty")
-                    badge.setStyleSheet("background-color: #742a2a; color: #f56565; border: 1px solid #e53e3e; border-radius: 6px; padding: 4px 8px; font-weight: 700; font-size: 11px;")
 
     def _update_arm_state_badge(self, arm_name: str, state: str | ArmState) -> None:
         """Updates the physical state indicator badge for Arm A or Arm B.
@@ -664,11 +724,12 @@ class MainWindow(QMainWindow):
         accepted, _ = self.gate.home_arm(arm_name, speed_pct=speed)
         link = self.arm_links.get(arm_name)
         if not accepted or (link and not link.is_connected):
+            home_q = default_ready_angles(arm_name)
             manual_widget = getattr(self, "manual_jog_mode", getattr(self, "manual_mode", None))
             if manual_widget and hasattr(manual_widget, "on_telemetry"):
-                manual_widget.on_telemetry(arm_name, [0.0] * 6)
+                manual_widget.on_telemetry(arm_name, list(home_q))
             if hasattr(self, "teach_mode") and hasattr(self.teach_mode, "on_telemetry"):
-                self.teach_mode.on_telemetry(arm_name, [0.0] * 6)
+                self.teach_mode.on_telemetry(arm_name, list(home_q))
 
     def _on_home_all_clicked(self) -> None:
         """Sequentially homes both arms at their operator-selected jog speeds."""
@@ -680,16 +741,280 @@ class MainWindow(QMainWindow):
         link_a = self.arm_links.get("arm_a")
         link_b = self.arm_links.get("arm_b")
         if not accepted or (link_a and not link_a.is_connected) or (link_b and not link_b.is_connected):
+            home_a = default_ready_angles("arm_a")
+            home_b = default_ready_angles("arm_b")
             manual_widget = getattr(self, "manual_jog_mode", getattr(self, "manual_mode", None))
             if manual_widget and hasattr(manual_widget, "on_telemetry"):
-                manual_widget.on_telemetry("arm_a", [0.0] * 6)
-                manual_widget.on_telemetry("arm_b", [0.0] * 6)
+                manual_widget.on_telemetry("arm_a", list(home_a))
+                manual_widget.on_telemetry("arm_b", list(home_b))
             if hasattr(self, "teach_mode") and hasattr(self.teach_mode, "on_telemetry"):
-                self.teach_mode.on_telemetry("arm_a", [0.0] * 6)
-                self.teach_mode.on_telemetry("arm_b", [0.0] * 6)
+                self.teach_mode.on_telemetry("arm_a", list(home_a))
+                self.teach_mode.on_telemetry("arm_b", list(home_b))
+
+    def is_real_hardware_mode(self) -> bool:
+        """Return True when active links use physical SerialArmLink instead of FakeArmLink."""
+        return any(not isinstance(link, FakeArmLink) for link in self.arm_links.values())
+
+    def _update_hardware_mode_badge(self) -> None:
+        """Update toolbar hardware/simulation badge from live arm_links state."""
+        badge = getattr(self, "hardware_mode_badge", None)
+        if badge is None:
+            return
+        if not self.is_real_hardware_mode():
+            badge.setText("SIM MODE")
+            badge.setToolTip("Software simulation active (FakeArmLink; no hardware needed)")
+            badge.setStyleSheet(
+                "background-color: #2c5282; color: #bee3f8; border: 1px solid #3182ce; "
+                "border-radius: 6px; padding: 4px 10px; font-weight: 700; font-size: 11px;"
+            )
+            return
+
+        conn_a = bool(self.arm_links.get("arm_a") and self.arm_links["arm_a"].is_connected)
+        conn_b = bool(self.arm_links.get("arm_b") and self.arm_links["arm_b"].is_connected)
+        if conn_a and conn_b:
+            badge.setText("REAL: READY")
+            badge.setToolTip("Real Arduino Mega hardware connected (Protocol 2.1 verified)")
+            badge.setStyleSheet(
+                "background-color: #1c4532; color: #48bb78; border: 1px solid #2f855a; "
+                "border-radius: 6px; padding: 4px 10px; font-weight: 700; font-size: 11px;"
+            )
+        else:
+            badge.setText("REAL: NO HW")
+            badge.setToolTip("Real Operation selected but Arduino Mega hardware is disconnected")
+            badge.setStyleSheet(
+                "background-color: #742a2a; color: #feb2b2; border: 1px solid #e53e3e; "
+                "border-radius: 6px; padding: 4px 10px; font-weight: 700; font-size: 11px;"
+            )
+
+    def _resolve_serial_port_and_baud(self, arm_name: str, cfg: dict) -> tuple[str, int]:
+        serial_cfg = cfg.get("serial", {}) if isinstance(cfg, dict) else {}
+        arm_serial = serial_cfg.get(arm_name, {}) if isinstance(serial_cfg.get(arm_name), dict) else {}
+        default_port = "/dev/ttyACM0" if arm_name == "arm_a" else "/dev/ttyACM1"
+        port = str(arm_serial.get("port", default_port))
+        baud = int(arm_serial.get("baudrate", 250000))
+        return port, baud
+
+    def _sync_terminal_port_selectors(self) -> None:
+        """Keep QuadTerminalPanel port dropdowns synchronized with saved serial ports or Sim mode."""
+        panel = getattr(self, "terminal_panel", None)
+        if panel is None:
+            return
+        ports = get_storage().load_serial_ports()
+        use_real = self.is_real_hardware_mode()
+        for selector, arm_key, fake_label in (
+            (panel.port_selector_a, "arm_a", "FakeArmLink (A)"),
+            (panel.port_selector_b, "arm_b", "FakeArmLink (B)"),
+        ):
+            selector.blockSignals(True)
+            target = ports[arm_key] if use_real else fake_label
+            if selector.findText(target) < 0:
+                selector.insertItem(0, target)
+            idx = selector.findText(target)
+            if idx >= 0:
+                selector.setCurrentIndex(idx)
+            selector.blockSignals(False)
+
+    def _on_terminal_port_changed(self, arm_name: str, text: str) -> None:
+        cleaned = str(text or "").strip()
+        if not cleaned or cleaned.startswith("FakeArmLink"):
+            return
+        if arm_name == "arm_a":
+            get_storage().save_serial_ports(arm_a_port=cleaned)
+        else:
+            get_storage().save_serial_ports(arm_b_port=cleaned)
+        opts = getattr(self, "show_hide_mode", None)
+        if opts is not None and hasattr(opts, "sync_port_combos_from_storage"):
+            opts.sync_port_combos_from_storage()
+
+    def set_serial_ports(self, port_a: str, port_b: str) -> tuple[bool, str]:
+        """Persist Arm A & Arm B serial ports and reconnect if currently in Real Operation mode."""
+        get_storage().save_serial_ports(arm_a_port=port_a, arm_b_port=port_b)
+        self._sync_terminal_port_selectors()
+        if self.is_real_hardware_mode():
+            return self.set_hardware_mode(True)
+        return True, f"Saved serial ports: Arm A={port_a}, Arm B={port_b} (applied when Real Operation is enabled)."
+
+    def set_camera_port(self, port: str) -> None:
+        """Update the camera device path on the visualization panel."""
+        if hasattr(self, "twin_view") and self.twin_view is not None:
+            self.twin_view.set_camera_port(port)
+
+    def set_hardware_mode(self, use_real: bool) -> tuple[bool, str]:
+        """Switch live backend links between Simulation (FakeArmLink) and Real Operation (SerialArmLink).
+
+        Real Operation strictly attempts Arduino Mega + Protocol 2.1 verification and NEVER falls
+        back silently to FakeArmLink if hardware is absent.
+        """
+        # 1. Stop active program / teleop cleanly before swapping links
+        if hasattr(self, "run_program_mode") and hasattr(self.run_program_mode, "runner"):
+            try:
+                if self.run_program_mode.runner.is_running:
+                    self.run_program_mode.runner.stop()
+            except Exception:
+                pass
+        if hasattr(self, "manual_jog_mode") and hasattr(self.manual_jog_mode, "delta_teleop_panel"):
+            try:
+                ctrl = self.manual_jog_mode.delta_teleop_panel.controller
+                if getattr(ctrl, "is_running", False):
+                    ctrl.stop()
+            except Exception:
+                pass
+
+        # 2. Detach listeners and close old links
+        for link, handler in list(getattr(self, "_link_listeners", [])):
+            try:
+                link.remove_listener(handler)
+            except Exception:
+                pass
+        self._link_listeners = []
+        for link in list(self.arm_links.values()):
+            try:
+                link.disconnect()
+            except Exception:
+                pass
+
+        # 3. Create and connect new links strictly according to requested mode
+        new_links: Dict[str, BaseArmLink] = {}
+        if not use_real:
+            for arm_name in ("arm_a", "arm_b"):
+                link = FakeArmLink(arm_name, initial_angles=default_ready_angles(arm_name))
+                link.connect()
+                new_links[arm_name] = link
+            ok = True
+            status_msg = "Simulation Mode active (virtual Arm A & Arm B connected)."
+        else:
+            cfg = get_storage().load_config()
+            status_parts = []
+            all_ok = True
+            for arm_name in ("arm_a", "arm_b"):
+                port, baud = self._resolve_serial_port_and_baud(arm_name, cfg)
+                link = SerialArmLink(arm_name, port=port, baudrate=baud, verify_firmware=True)
+                connected = link.connect()
+                new_links[arm_name] = link
+                all_ok = all_ok and connected
+                label = "Arm A" if arm_name == "arm_a" else "Arm B"
+                status_parts.append(f"{label} ({port}): {'Connected' if connected else 'Disconnected'}")
+            ok = all_ok
+            status_msg = (
+                "Real Operation active — " + " | ".join(status_parts)
+                if all_ok
+                else "Real Operation active (hardware missing — motion blocked): " + " | ".join(status_parts)
+            )
+
+        # 4. Rebind gate, UI panels, runners, and listeners
+        if hasattr(self, "monitor_mode") and hasattr(self.monitor_mode, "manager"):
+            self.monitor_mode.manager.reset_live_state()
+        self.arm_links = new_links
+        self.gate.replace_arm_links(new_links)
+        self._attach_arm_link_listeners()
+
+        for attr in ("twin_view", "terminal_panel", "monitor_mode", "analytics_mode", "run_program_mode"):
+            widget = getattr(self, attr, None)
+            if widget is not None and hasattr(widget, "arm_links"):
+                widget.arm_links = new_links
+
+        if hasattr(self, "manual_jog_mode"):
+            self.manual_jog_mode.arm_links = new_links
+            if hasattr(self.manual_jog_mode, "jog_panel"):
+                jp = self.manual_jog_mode.jog_panel
+                jp.arm_links = new_links
+                jp.arm_a_widget.arm_links = new_links
+                jp.arm_b_widget.arm_links = new_links
+            if hasattr(self.manual_jog_mode, "delta_teleop_panel"):
+                dtp = self.manual_jog_mode.delta_teleop_panel
+                dtp.arm_links = new_links
+                dtp.controller.arm_links = new_links
+
+        if hasattr(self, "teach_mode"):
+            self.teach_mode.arm_links = new_links
+            if hasattr(self.teach_mode, "jog_panel"):
+                jp = self.teach_mode.jog_panel
+                jp.arm_links = new_links
+                jp.arm_a_widget.arm_links = new_links
+                jp.arm_b_widget.arm_links = new_links
+
+        if hasattr(self, "run_program_mode") and hasattr(self.run_program_mode, "runner"):
+            self.run_program_mode.runner.rebind_links()
+
+        if hasattr(self, "terminal_panel"):
+            self._sync_terminal_port_selectors()
+
+        self._update_hardware_mode_badge()
+        self._update_arm_state_badge("arm_a", new_links["arm_a"].state)
+        self._update_arm_state_badge("arm_b", new_links["arm_b"].state)
+        self._log_message(f"[MODE] {status_msg}")
+        return ok, status_msg
+
+    def set_camera_fullscreen(self, enabled: bool) -> None:
+        """Expand Camera view to true full screen (hiding mode tabs/terminals/chrome) or restore."""
+        target = bool(enabled)
+        if hasattr(self, "twin_view") and self.twin_view.is_camera_fullscreen() != target:
+            self.twin_view.set_camera_fullscreen(target)
+            return
+
+        if target == getattr(self, "_camera_fullscreen_active", False):
+            return
+        self._camera_fullscreen_active = target
+
+        central = self.centralWidget()
+        central_layout = central.layout() if central is not None else None
+
+        if target:
+            self._camera_fs_saved_state = {
+                "was_maximized": self.isMaximized(),
+                "was_fullscreen": self.isFullScreen(),
+                "ros2_visible": self.twin_view.isVisible() if hasattr(self, "twin_view") else True,
+                "mid_sizes": self.middle_splitter.sizes() if hasattr(self, "middle_splitter") else [],
+                "vert_sizes": self.main_vertical_splitter.sizes() if hasattr(self, "main_vertical_splitter") else [],
+                "toolbar_vis": [(tb, tb.isVisible()) for tb in self.findChildren(QToolBar)],
+                "statusbar_vis": self.statusBar().isVisible() if self.statusBar() is not None else True,
+            }
+            for tb, _ in self._camera_fs_saved_state["toolbar_vis"]:
+                tb.hide()
+            if self.statusBar() is not None:
+                self.statusBar().hide()
+            if central_layout is not None:
+                central_layout.setContentsMargins(0, 0, 0, 0)
+            if hasattr(self, "mode_tabs"):
+                self.mode_tabs.hide()
+            if hasattr(self, "terminal_panel"):
+                self.terminal_panel.hide()
+            if hasattr(self, "twin_view"):
+                self.twin_view.show()
+            self.showFullScreen()
+        else:
+            saved = getattr(self, "_camera_fs_saved_state", None) or {}
+            self._camera_fs_saved_state = None
+            if central_layout is not None:
+                central_layout.setContentsMargins(12, 8, 12, 8)
+            for tb, was_vis in saved.get("toolbar_vis", []):
+                tb.setVisible(was_vis)
+            if self.statusBar() is not None:
+                self.statusBar().setVisible(saved.get("statusbar_vis", True))
+            if hasattr(self, "mode_tabs"):
+                self.mode_tabs.show()
+                self._on_tab_changed(self.mode_tabs.currentIndex())
+            elif hasattr(self, "terminal_panel"):
+                self.terminal_panel.set_layout_mode(self.terminal_preference)
+            if hasattr(self, "twin_view"):
+                self.twin_view.setVisible(saved.get("ros2_visible", True))
+            if saved.get("was_fullscreen"):
+                self.showFullScreen()
+            elif saved.get("was_maximized"):
+                self.showMaximized()
+            else:
+                self.showNormal()
+            mid_sizes = saved.get("mid_sizes") or []
+            vert_sizes = saved.get("vert_sizes") or []
+            if mid_sizes and hasattr(self, "middle_splitter"):
+                self.middle_splitter.setSizes(mid_sizes)
+            if vert_sizes and hasattr(self, "main_vertical_splitter"):
+                self.main_vertical_splitter.setSizes(vert_sizes)
 
     def set_ros2_visible(self, visible: bool) -> None:
         """Toggles the middle ROS2 3D digital twin split screen."""
+        if not visible and hasattr(self, "twin_view") and self.twin_view.is_camera_fullscreen():
+            self.twin_view.set_camera_fullscreen(False)
         if hasattr(self, "twin_view"):
             self.twin_view.setVisible(visible)
         if hasattr(self, "teach_mode"):
@@ -698,7 +1023,11 @@ class MainWindow(QMainWindow):
     def set_terminal_mode(self, mode: str) -> None:
         """Sets lower terminal layout preference: 'four', 'two', or 'none'."""
         self.terminal_preference = mode
-        if self.mode_tabs.currentIndex() != 2:
+        if (
+            hasattr(self, "terminal_panel")
+            and self.terminal_panel is not None
+            and self.mode_tabs.currentIndex() != 2
+        ):
             self.terminal_panel.set_layout_mode(mode)
 
     def _submit_ui_move(self, arm_name: str, cmd: MoveJointsCommand) -> tuple[bool, str]:

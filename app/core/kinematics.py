@@ -104,7 +104,7 @@ class JointPose:
 
 @dataclass
 class ArmKinematicParams:
-    """Geometric link parameters and mounting transform for an arm matching Gen3 6-DOF URDF."""
+    """Geometric link parameters and mounting transform matching Collarms 6-DOF CAD URDF."""
 
     arm_name: str
     # Base mounting transform relative to cell frame (0, 0, 0)
@@ -115,35 +115,46 @@ class ArmKinematicParams:
     base_pitch: float = 0.0
     base_yaw: float = 0.0
 
-    # Total reach in mm along link chain (1176.6 mm)
-    reach_mm: float = 1176.6
-    d1: float = 156.43   # Base to Joint 1
-    a2: float = 410.0    # Joint 2 to Joint 3 (bicep length)
-    a3: float = 208.43   # Joint 3 to Joint 4 (forearm length)
-    d4: float = 105.93   # Joint 4 to Joint 5
-    d5: float = 105.93   # Joint 5 to Joint 6
-    d6: float = 61.53    # Joint 6 to end-effector flange
+    # Horizontal reach at zero pose including 200 mm gripper rod (~830.2 mm from J1 center)
+    gripper_length_mm: float = 200.0
+    reach_mm: float = 830.19
+    d1: float = 203.54   # J1->J2 vertical height (base height 22.1 + 203.54 = 225.64 mm)
+    a2: float = 305.0    # J2->J3 shoulder-to-elbow length
+    a3: float = 244.7    # J3->J5 effective forearm length
+    d4: float = 34.0     # J5->J6 wrist offset
+    d5: float = 32.4     # J6->LINK7 flange face
+    d6: float = 200.0    # Gripper rod length beyond flange
 
-    # Joint limits (min_deg, max_deg) matching URDF
-    joint_limits: List[Tuple[float, float]] = field(
-        default_factory=lambda: [
-            (-180.0, 180.0),  # J1: Continuous / [-180, 180] deg
-            (-128.3, 128.3),  # J2: Shoulder Pitch [-2.24, 2.24] rad
-            (-147.2, 147.2),  # J3: Elbow Pitch [-2.57, 2.57] rad
-            (-180.0, 180.0),  # J4: Wrist Roll [-180, 180] deg
-            (-119.7, 119.7),  # J5: Wrist Pitch [-2.09, 2.09] rad
-            (-180.0, 180.0),  # J6: Wrist Roll [-180, 180] deg
-        ]
-    )
+    # Per-joint axis sign (+1 nominal CAD axis, -1 inverted direction)
+    joint_signs: Optional[Tuple[int, ...]] = None
+
+    # Joint limits (min_deg, max_deg) measured from horizontal zero posture
+    joint_limits: Optional[List[Tuple[float, float]]] = None
 
     def __post_init__(self) -> None:
+        is_arm_b = "b" in self.arm_name.lower()
         if self.base_x == 0.0:
-            if self.arm_name == "arm_a":
-                self.base_x = -600.0
-            elif self.arm_name == "arm_b":
-                self.base_x = 600.0
+            if not is_arm_b:
+                self.base_x = -500.0
+            else:
+                self.base_x = 500.0
                 if self.base_yaw == 0.0:
                     self.base_yaw = 180.0
+        if self.joint_signs is None:
+            # Arm A inverts J2, J3, J5; Arm B inverts J1, J2, J3, J5
+            self.joint_signs = (-1, -1, -1, 1, -1, 1) if is_arm_b else (1, -1, -1, 1, -1, 1)
+        if self.joint_limits is None:
+            j2_limits = (-30.0, 170.0) if self.joint_signs[1] >= 0 else (-170.0, 30.0)
+            j3_limits = (-140.0, 140.0)
+            self.joint_limits = [
+                (-200.0, 200.0),  # J1: Base Yaw
+                j2_limits,        # J2: Shoulder Pitch from horizontal
+                j3_limits,        # J3: Elbow Pitch from horizontal
+                (-200.0, 200.0),  # J4: Wrist 1 Roll
+                (-170.0, 170.0),  # J5: Wrist 2 Pitch
+                (-200.0, 200.0),  # J6: Wrist 3 Roll
+            ]
+        self.reach_mm = 630.19 + float(self.gripper_length_mm)
 
     def base_matrix(self) -> np.ndarray:
         """Homogeneous transform from cell frame to arm base frame."""
@@ -158,6 +169,14 @@ class ArmKinematicParams:
         return pose.to_transform_matrix()
 
 
+def default_ready_angles(arm_name: str) -> List[float]:
+    """Return tucked home/ready joint angles (deg) matching J2/J3 signs."""
+    signs = ArmKinematicParams(arm_name=arm_name).joint_signs
+    j2_home = -170.0 if signs[1] < 0 else 170.0
+    j3_home = 140.0 if signs[2] < 0 else -140.0
+    return [0.0, j2_home, j3_home, 0.0, 0.0, 0.0]
+
+
 @dataclass
 class TrajectoryWaypoint:
     """A timestamped waypoint along a trajectory."""
@@ -169,68 +188,103 @@ class TrajectoryWaypoint:
 
 
 class ArmKinematics:
-    """Forward & Inverse Kinematics solver for 6-DOF articulated arms."""
+    """Forward & Inverse Kinematics solver matching the SolidWorks ARM.urdf CAD model."""
 
-    # Exact joint relative origins and rotations from GEN3-6DOF_NO-VISION_URDF_ARM_V01.urdf
-    GEN3_JOINTS_XYZ = [
-        [0.0, 0.0, 0.15643],
-        [0.0, 0.005375, -0.12838],
-        [0.0, -0.41, 0.0],
-        [0.0, 0.20843, -0.006375],
-        [0.0, -0.00017505, -0.10593],
-        [0.0, 0.10593, -0.00017505],
+    # Base shift so Joint 1 turret axis sits at (0, 0, 0) in local arm coordinates
+    CAD_BASE_SHIFT_XYZ_M = [0.00026366, 0.075, 0.0]
+
+    # Exact joint origins (meters) and CAD->Horizontal zero RPY (rad) from ARM.urdf
+    CAD_JOINTS_XYZ = [
+        [-0.00026366, -0.075, 0.0221],
+        [0.068098, 0.0605, 0.20354],
+        [0.2669, -0.0389, 0.1476],
+        [-0.033698, 0.04205, -0.0041323],
+        [0.24247, 0.033619, 0.032731],
+        [0.014206, -0.033653, -0.00086701],
     ]
-    GEN3_JOINTS_RPY = [
-        [-math.pi, 0.0, 0.0],
-        [math.pi / 2, 0.0, 0.0],
-        [math.pi, 0.0, 0.0],
-        [math.pi / 2, 0.0, 0.0],
-        [-math.pi / 2, 0.0, 0.0],
-        [math.pi / 2, 0.0, 0.0],
+    CAD_JOINTS_RPY = [
+        [0.0, 0.0, 0.0],
+        [0.0, 0.505156, 0.0],
+        [0.0, -0.383133, 0.0],
+        [0.0, 0.0, 0.0],
+        [-0.000263, 0.027547, 0.002416],
+        [0.0, 0.0, 0.0],
     ]
-    GEN3_EE_XYZ = [0.0, 0.0, -0.061525]
-    GEN3_EE_RPY = [math.pi, 0.0, -math.pi]
+    # Arm A nominal joint axes in each child link frame (Arbitrary unit 3D vectors)
+    CAD_JOINT_AXES = [
+        [0.0, 0.0, 1.0],
+        [0.0, -1.0, 0.0],
+        [0.0, -1.0, 0.0],
+        [0.99256, 0.0, 0.12172],
+        [0.01073, -0.99611, -0.087502],
+        [0.98883, -0.0024379, 0.14901],
+    ]
+    CAD_GRIPPER_MOUNT_XYZ = [0.032038, -0.000079, 0.004828]
+    CAD_GRIPPER_MOUNT_RPY = [0.016359, 1.421209, 0.014078]
 
     def __init__(self, params: ArmKinematicParams) -> None:
         self.params = params
         self._t_base = params.base_matrix()
         self._t_base_inv = np.linalg.inv(self._t_base)
+        self._signs = tuple(int(s) for s in (params.joint_signs or (1, 1, 1, 1, 1, 1)))
 
-        # Precompute constant link origin and tool-flange matrices once
+        self._t_base_shift = np.eye(4, dtype=float)
+        self._t_base_shift[:3, 3] = np.array(self.CAD_BASE_SHIFT_XYZ_M, dtype=float) * 1000.0
+
         self._joint_orig_mats: List[np.ndarray] = []
+        self._joint_axes_u: List[np.ndarray] = []
+        self._joint_skews: List[np.ndarray] = []
+        self._joint_skews_sq: List[np.ndarray] = []
+
         for i in range(6):
             t_orig = np.eye(4, dtype=float)
-            t_orig[:3, :3] = R.from_euler("xyz", self.GEN3_JOINTS_RPY[i], degrees=False).as_matrix()
-            t_orig[:3, 3] = np.array(self.GEN3_JOINTS_XYZ[i], dtype=float) * 1000.0
+            t_orig[:3, :3] = R.from_euler("xyz", self.CAD_JOINTS_RPY[i], degrees=False).as_matrix()
+            t_orig[:3, 3] = np.array(self.CAD_JOINTS_XYZ[i], dtype=float) * 1000.0
             self._joint_orig_mats.append(t_orig)
 
-        self._ee_mat = np.eye(4, dtype=float)
-        self._ee_mat[:3, :3] = R.from_euler("xyz", self.GEN3_EE_RPY, degrees=False).as_matrix()
-        self._ee_mat[:3, 3] = np.array(self.GEN3_EE_XYZ, dtype=float) * 1000.0
+            u = np.array(self.CAD_JOINT_AXES[i], dtype=float)
+            u /= np.linalg.norm(u)
+            if self._signs[i] < 0:
+                u = -u
+            self._joint_axes_u.append(u)
+            k = np.array([
+                [0.0, -u[2], u[1]],
+                [u[2], 0.0, -u[0]],
+                [-u[1], u[0], 0.0],
+            ], dtype=float)
+            self._joint_skews.append(k)
+            self._joint_skews_sq.append(k @ k)
+
+        self._gripper_mount_mat = np.eye(4, dtype=float)
+        self._gripper_mount_mat[:3, :3] = R.from_euler("xyz", self.CAD_GRIPPER_MOUNT_RPY, degrees=False).as_matrix()
+        self._gripper_mount_mat[:3, 3] = np.array(self.CAD_GRIPPER_MOUNT_XYZ, dtype=float) * 1000.0
+
+        t_grip_tip = np.eye(4, dtype=float)
+        t_grip_tip[2, 3] = float(getattr(params, "gripper_length_mm", 200.0))
+        self._ee_mat = self._gripper_mount_mat @ t_grip_tip
+
+    def _rodrigues_4x4(self, joint_idx: int, q_rad: float) -> np.ndarray:
+        c = math.cos(q_rad)
+        s = math.sin(q_rad)
+        r3 = np.eye(3, dtype=float) + s * self._joint_skews[joint_idx] + (1.0 - c) * self._joint_skews_sq[joint_idx]
+        m = np.eye(4, dtype=float)
+        m[:3, :3] = r3
+        return m
 
     # --- Forward Kinematics ---
 
     def forward_kinematics_transforms(self, joint_angles_deg: List[float]) -> List[np.ndarray]:
-        """Calculates intermediate frame transforms matching the 6-DOF URDF in local arm frame."""
-        t_curr = np.eye(4, dtype=float)
+        """Return transforms [T_base_link, T_link2..T_link7, T_gripper_mount, T_ee] in local arm frame."""
+        t_curr = self._t_base_shift.copy()
         transforms = [t_curr.copy()]
 
         for i in range(6):
-            q_rad = math.radians(joint_angles_deg[i])
-            c, s = math.cos(q_rad), math.sin(q_rad)
-            r_j = np.array([
-                [c, -s, 0.0, 0.0],
-                [s,  c, 0.0, 0.0],
-                [0.0, 0.0, 1.0, 0.0],
-                [0.0, 0.0, 0.0, 1.0],
-            ], dtype=float)
-
+            r_j = self._rodrigues_4x4(i, math.radians(float(joint_angles_deg[i])))
             t_curr = t_curr @ self._joint_orig_mats[i] @ r_j
             transforms.append(t_curr.copy())
 
-        # Tool Flange / End-Effector fixed transform
+        transforms.append(t_curr @ self._gripper_mount_mat)
         transforms.append(t_curr @ self._ee_mat)
-
         return transforms
 
     def forward_kinematics(self, joint_angles_deg: List[float], frame: str = "local") -> CartesianPose:
@@ -247,23 +301,16 @@ class ArmKinematics:
 
     def _fk_ee_and_jacobian(self, q_deg: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         """Single-pass fast computation of local 4x4 EE transform and 6x6 geometric Jacobian."""
-        t_curr = np.eye(4, dtype=float)
+        t_curr = self._t_base_shift.copy()
         joint_axes: List[np.ndarray] = []
         joint_origins: List[np.ndarray] = []
 
         for i in range(6):
             t_pivot = t_curr @ self._joint_orig_mats[i]
-            joint_axes.append(t_pivot[:3, 2])
+            joint_axes.append(t_pivot[:3, :3] @ self._joint_axes_u[i])
             joint_origins.append(t_pivot[:3, 3])
 
-            q_rad = math.radians(float(q_deg[i]))
-            c, s = math.cos(q_rad), math.sin(q_rad)
-            r_j = np.array([
-                [c, -s, 0.0, 0.0],
-                [s,  c, 0.0, 0.0],
-                [0.0, 0.0, 1.0, 0.0],
-                [0.0, 0.0, 0.0, 1.0],
-            ], dtype=float)
+            r_j = self._rodrigues_4x4(i, math.radians(float(q_deg[i])))
             t_curr = t_pivot @ r_j
 
         t_ee = t_curr @ self._ee_mat
@@ -310,21 +357,24 @@ class ArmKinematics:
             "xyz", [target_local.roll, target_local.pitch, target_local.yaw], degrees=True
         ).as_matrix()
 
-        # Check rough reachability
-        max_reach = getattr(self.params, "reach_mm", 1176.6) + 50.0
-        if np.linalg.norm(target_pos) > max_reach:
-            return False, seed_joints or [0.0] * 6, float(np.linalg.norm(target_pos) - max_reach)
+        # Check rough reachability relative to shoulder turret pivot (0, 0, d1)
+        shoulder_pivot = np.array([0.0, 0.0, float(getattr(self.params, "d1", 203.54))], dtype=float)
+        max_reach = getattr(self.params, "reach_mm", 830.19) + 50.0
+        dist_from_shoulder = float(np.linalg.norm(target_pos - shoulder_pivot))
+        if dist_from_shoulder > max_reach:
+            return False, seed_joints or [0.0] * 6, dist_from_shoulder - max_reach
 
         # Candidate seeds to solve in parallel
         seeds: List[List[float]] = []
         if seed_joints is not None:
             seeds.append(list(seed_joints))
+        s1, s2, s3, _, s5, _ = (self._signs + (1, 1, 1, 1, 1, 1))[:6]
         seeds.extend([
             [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-            [0.0, -30.0, 60.0, 0.0, -30.0, 0.0],
-            [0.0, 30.0, -60.0, 0.0, 30.0, 0.0],
-            [45.0, -20.0, 45.0, 0.0, -25.0, 0.0],
-            [-45.0, -20.0, 45.0, 0.0, -25.0, 0.0],
+            [0.0, 45.0 * s2, -30.0 * s3, 0.0, 0.0, 0.0],
+            [0.0, 60.0 * s2, -45.0 * s3, 0.0, -15.0 * s5, 0.0],
+            [45.0 * s1, 35.0 * s2, -30.0 * s3, 0.0, 0.0, 0.0],
+            [-45.0 * s1, 35.0 * s2, -30.0 * s3, 0.0, 0.0, 0.0],
         ])
 
         damping_sq = 0.08 ** 2
@@ -488,13 +538,13 @@ class ArmKinematics:
 class DeltaKinematicParams:
     """Geometric parameters for the 3-DOF passive Delta controller mechanism (mm, deg)."""
 
-    Rb: float = 60.0
-    Rp: float = 30.0
-    rf: float = 150.0
-    re: float = 250.0
+    Rb: float = 130.0
+    Rp: float = 65.0
+    rf: float = 230.0
+    re: float = 230.0
     phi_deg: Tuple[float, float, float] = (-90.0, 30.0, 150.0)
-    theta_limits_deg: Tuple[float, float] = (-30.0, 75.0)
-    home_d: Tuple[float, float, float] = (0.0, 0.0, -200.0)
+    theta_limits_deg: Tuple[float, float] = (0.0, 90.0)
+    home_d: Tuple[float, float, float] = (0.0, 0.0, -340.0)
 
 
 class DeltaKinematics:

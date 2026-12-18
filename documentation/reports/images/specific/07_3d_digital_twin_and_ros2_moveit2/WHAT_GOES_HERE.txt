@@ -1,0 +1,13 @@
+Drop images for: specific/07_3d_digital_twin_and_ros2_moveit2.md (and .doc)
+============================================================
+
+Suggested filenames (any clear image name works if you only have 1-2 photos,
+or use these exact names for instant automatic placement):
+
+1. sub_07_3d_digital_twin.png
+   What to capture: Screenshot of the left-side TwinViewWidget showing both 3D STL robotic arms facing each other with the Robot/Camera, 3D View/2D Blueprint, Launch External RViz2, and Start/Stop ROS 2 Workspace buttons.
+   Caption: Figure 1 — Native 60 FPS PyVista/VTK 3D Digital Twin showing both arms positioned relative to the central workcell origin.
+
+2. sub_07_rviz2_comparison.png
+   What to capture: Side-by-side screenshot showing Collarms's embedded 3D Twin next to the standalone external RViz2 window in matching poses.
+   Caption: Figure 2 — Live pose parity between the in-app Digital Twin and external ROS 2 RViz2.

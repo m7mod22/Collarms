@@ -442,6 +442,86 @@ class StorageManager:
         cfg["teleop"] = teleop_dict
         self.save_config(cfg)
 
+    def load_options(self) -> Dict[str, Any]:
+        """Load persisted Options tab & hardware mode settings with defaults."""
+        defaults: Dict[str, Any] = {
+            "hardware_mode": "real",
+            "camera_port": "/dev/video0",
+            "show_ros2_twin": True,
+            "terminal_mode": "four",
+            "teach_layout": "auto",
+            "predictive_guard": True,
+            "expert_mode": False,
+            "expert_live_drag": False,
+            "expert_skip_danger_confirm": False,
+            "expert_suppress_warnings": False,
+        }
+        try:
+            cfg = self.load_config()
+            raw = cfg.get("options", {}) if isinstance(cfg, dict) else {}
+            if isinstance(raw, dict):
+                for key in defaults:
+                    if key in raw:
+                        defaults[key] = raw[key]
+        except Exception:
+            pass
+        mode = str(defaults.get("hardware_mode", "real")).strip().lower()
+        defaults["hardware_mode"] = "sim" if mode in ("sim", "simulation", "fake") else "real"
+        defaults["camera_port"] = str(defaults.get("camera_port") or "/dev/video0").strip()
+        return defaults
+
+    def save_options(self, options_dict: Dict[str, Any]) -> None:
+        """Persist Options tab preferences into arms.yaml atomically."""
+        cfg = self.load_config()
+        if not isinstance(cfg, dict):
+            cfg = {}
+        merged = self.load_options()
+        merged.update(options_dict)
+        mode = str(merged.get("hardware_mode", "real")).strip().lower()
+        merged["hardware_mode"] = "sim" if mode in ("sim", "simulation", "fake") else "real"
+        merged["camera_port"] = str(merged.get("camera_port") or "/dev/video0").strip()
+        cfg["options"] = merged
+        self.save_config(cfg)
+
+    def load_serial_ports(self) -> Dict[str, str]:
+        """Return configured serial device paths for Arm A and Arm B."""
+        cfg = self.load_config()
+        serial_cfg = cfg.get("serial", {}) if isinstance(cfg, dict) else {}
+        arm_a_cfg = serial_cfg.get("arm_a", {}) if isinstance(serial_cfg.get("arm_a"), dict) else {}
+        arm_b_cfg = serial_cfg.get("arm_b", {}) if isinstance(serial_cfg.get("arm_b"), dict) else {}
+        return {
+            "arm_a": str(arm_a_cfg.get("port") or "/dev/ttyACM0").strip(),
+            "arm_b": str(arm_b_cfg.get("port") or "/dev/ttyACM1").strip(),
+        }
+
+    def save_serial_ports(
+        self,
+        arm_a_port: Optional[str] = None,
+        arm_b_port: Optional[str] = None,
+    ) -> None:
+        """Persist Arm A and Arm B serial device paths inside `serial` in arms.yaml."""
+        cfg = self.load_config()
+        if not isinstance(cfg, dict):
+            cfg = {}
+        serial_cfg = cfg.setdefault("serial", {})
+        if not isinstance(serial_cfg, dict):
+            serial_cfg = {}
+            cfg["serial"] = serial_cfg
+        for arm_key, default_port, port_val in (
+            ("arm_a", "/dev/ttyACM0", arm_a_port),
+            ("arm_b", "/dev/ttyACM1", arm_b_port),
+        ):
+            if port_val is None:
+                continue
+            arm_block = serial_cfg.get(arm_key)
+            if not isinstance(arm_block, dict):
+                arm_block = {"baudrate": 250000, "timeout_s": 0.1}
+                serial_cfg[arm_key] = arm_block
+            cleaned = str(port_val).strip()
+            if cleaned:
+                arm_block["port"] = cleaned
+        self.save_config(cfg)
+
     def load_teleop_operations(self) -> List[TeleopOperationRecord]:
         """Load recorded Delta-Pen teleoperation sessions."""
         if not self._teleop_ops_file.exists():
@@ -504,6 +584,84 @@ def load_teleop_config() -> Dict[str, Any]:
 
 def save_teleop_config(teleop_dict: Dict[str, Any]) -> None:
     get_storage().save_teleop_config(teleop_dict)
+
+
+def load_options() -> Dict[str, Any]:
+    return get_storage().load_options()
+
+
+def save_options(options_dict: Dict[str, Any]) -> None:
+    get_storage().save_options(options_dict)
+
+
+def load_serial_ports() -> Dict[str, str]:
+    return get_storage().load_serial_ports()
+
+
+def save_serial_ports(
+    arm_a_port: Optional[str] = None,
+    arm_b_port: Optional[str] = None,
+) -> None:
+    get_storage().save_serial_ports(arm_a_port=arm_a_port, arm_b_port=arm_b_port)
+
+
+def list_available_serial_ports(extra_ports: Optional[List[str]] = None) -> List[str]:
+    """Enumerate likely robot serial ports (USB/ACM first) plus fallbacks and extra entries."""
+    detected: List[str] = []
+    try:
+        import serial.tools.list_ports
+
+        for p in sorted(serial.tools.list_ports.comports(), key=lambda item: item.device):
+            dev = str(p.device)
+            if p.vid is not None or "ACM" in dev or "USB" in dev or "AMA" in dev:
+                detected.append(dev)
+    except Exception:
+        pass
+
+    # Also check /dev/ttyACM* / /dev/ttyUSB* / /tmp/ttyACM* symlinks if present on Linux
+    dev_dir = Path("/dev")
+    if dev_dir.is_dir():
+        for pattern in ("ttyACM*", "ttyUSB*"):
+            for entry in sorted(dev_dir.glob(pattern)):
+                detected.append(str(entry))
+
+    candidates = detected + list(extra_ports or []) + [
+        "/dev/ttyACM0",
+        "/dev/ttyACM1",
+        "/dev/ttyUSB0",
+        "/dev/ttyUSB1",
+    ]
+    seen: set[str] = set()
+    ordered: List[str] = []
+    for port in candidates:
+        p_str = str(port or "").strip()
+        if p_str and p_str not in seen:
+            seen.add(p_str)
+            ordered.append(p_str)
+    return ordered
+
+
+def list_available_camera_ports(extra_ports: Optional[List[str]] = None) -> List[str]:
+    """Enumerate available V4L2 camera device paths (/dev/video*) plus defaults."""
+    detected: List[str] = []
+    dev_dir = Path("/dev")
+    if dev_dir.is_dir():
+        def _video_sort_key(path: Path) -> tuple[int, str]:
+            m = re.search(r"(\d+)$", path.name)
+            return (int(m.group(1)) if m else 9999, path.name)
+
+        for entry in sorted(dev_dir.glob("video*"), key=_video_sort_key):
+            detected.append(str(entry))
+
+    candidates = detected + list(extra_ports or []) + ["/dev/video0", "/dev/video1"]
+    seen: set[str] = set()
+    ordered: List[str] = []
+    for port in candidates:
+        p_str = str(port or "").strip()
+        if p_str and p_str not in seen:
+            seen.add(p_str)
+            ordered.append(p_str)
+    return ordered
 
 
 def load_teleop_operations() -> List[TeleopOperationRecord]:

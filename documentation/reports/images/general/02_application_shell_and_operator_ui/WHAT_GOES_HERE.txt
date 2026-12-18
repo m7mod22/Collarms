@@ -1,0 +1,13 @@
+Drop images for: general/02_application_shell_and_operator_ui.md (and .doc)
+============================================================
+
+Suggested filenames (any clear image name works if you only have 1-2 photos,
+or use these exact names for instant automatic placement):
+
+1. 02_top_toolbar_closeup.png
+   What to capture: Cropped close-up screenshot of the entire Top Toolbar showing COLLARMS, EMERGENCY STOP, Home buttons, Arm States, Health badges, Collision badge, SIM badge, and live clock.
+   Caption: Figure 1 — Persistent Top Toolbar keeping Emergency Stop, homing, health, collision state, and hardware mode visible across every tab.
+
+2. 02_quad_terminals.png
+   What to capture: Screenshot of the bottom Quad Terminals panel showing the two CLI input bars above the two filtered output streams with live Arm A / Arm B logs.
+   Caption: Figure 2 — Quad Terminal panel exposing raw Protocol 2.1 traffic, encoder streams, thermal/power telemetry, and safety alerts side by side.

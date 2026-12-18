@@ -231,13 +231,13 @@ class DualDeltaTeleopController:
         max_cond = float(cfg.get("max_condition_number", 50.0))
         dp_raw = cfg.get("delta_params", {})
         dp = DeltaKinematicParams(
-            Rb=float(dp_raw.get("Rb", 60.0)),
-            Rp=float(dp_raw.get("Rp", 30.0)),
-            rf=float(dp_raw.get("rf", 150.0)),
-            re=float(dp_raw.get("re", 250.0)),
+            Rb=float(dp_raw.get("Rb", 130.0)),
+            Rp=float(dp_raw.get("Rp", 65.0)),
+            rf=float(dp_raw.get("rf", 230.0)),
+            re=float(dp_raw.get("re", 230.0)),
             phi_deg=tuple(float(x) for x in dp_raw.get("phi_deg", (-90.0, 30.0, 150.0))[:3]),
-            theta_limits_deg=tuple(float(x) for x in dp_raw.get("theta_limits_deg", (-30.0, 75.0))[:2]),
-            home_d=tuple(float(x) for x in dp_raw.get("home_d", (0.0, 0.0, -200.0))[:3]),
+            theta_limits_deg=tuple(float(x) for x in dp_raw.get("theta_limits_deg", (0.0, 90.0))[:2]),
+            home_d=tuple(float(x) for x in dp_raw.get("home_d", (0.0, 0.0, -340.0))[:3]),
         )
 
         for arm_name in ("arm_a", "arm_b"):

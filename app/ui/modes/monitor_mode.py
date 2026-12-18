@@ -38,17 +38,19 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.core.arm_link import BaseArmLink
+from app.core.arm_link import BaseArmLink, FakeArmLink
 from app.core.gate import CommandGate
-from app.core.protocol import EnvironmentResponse, PositionResponse
+from app.core.protocol import EnvironmentResponse, LostStepsResponse, PositionResponse
 from app.core.storage import StorageManager
 from app.core.telemetry import (
     MotorHealthStatus,
     MotorTelemetrySample,
+    SystemDiagnosisReport,
     SystemHealthStatus,
     TelemetryDatabase,
     TelemetryManager,
     evaluate_motor_health,
+    load_monitoring_limits,
 )
 
 logger = logging.getLogger(__name__)
@@ -165,13 +167,14 @@ class MotorCardWidget(QFrame):
         maint_hours = max(50, 500 - int(s.lost_steps * 10))
         self.lbl_maint.setText(f"{maint_hours} hrs remaining")
 
-        h_val = s.health_status.value
-        self.lbl_health.setText(h_val)
-        if s.health_status == MotorHealthStatus.PERFECT:
+    def set_compiled_health(self, status: MotorHealthStatus) -> None:
+        """Synchronize the card health pill from the compiled Health & Diagnosis report."""
+        self.lbl_health.setText(status.value)
+        if status == MotorHealthStatus.PERFECT:
             self.lbl_health.setStyleSheet("background-color: #1c4532; color: #48bb78; font-weight: 800; border-radius: 4px; padding: 2px 8px; font-size: 10px; min-width: 55px;")
-        elif s.health_status == MotorHealthStatus.GOOD:
+        elif status == MotorHealthStatus.GOOD:
             self.lbl_health.setStyleSheet("background-color: #22543d; color: #68d391; font-weight: 800; border-radius: 4px; padding: 2px 8px; font-size: 10px; min-width: 55px;")
-        elif s.health_status == MotorHealthStatus.POOR:
+        elif status == MotorHealthStatus.POOR:
             self.lbl_health.setStyleSheet("background-color: #744210; color: #f6ad55; font-weight: 800; border-radius: 4px; padding: 2px 8px; font-size: 10px; min-width: 55px;")
         else:
             self.lbl_health.setStyleSheet("background-color: #742a2a; color: #fc8181; font-weight: 800; border-radius: 4px; padding: 2px 8px; font-size: 10px; min-width: 55px;")
@@ -208,11 +211,27 @@ class MonitorMode(QWidget):
         self._history: Dict[str, Dict[Any, Any]] = {
             "arm_a": {
                 "total_power": deque(maxlen=600),
-                **{j: {"current": deque(maxlen=600), "temperature": deque(maxlen=600), "power": deque(maxlen=600)} for j in range(1, 7)},
+                **{
+                    j: {
+                        "current": deque(maxlen=600),
+                        "temperature": deque(maxlen=600),
+                        "power": deque(maxlen=600),
+                        "lost_steps": deque(maxlen=600),
+                    }
+                    for j in range(1, 7)
+                },
             },
             "arm_b": {
                 "total_power": deque(maxlen=600),
-                **{j: {"current": deque(maxlen=600), "temperature": deque(maxlen=600), "power": deque(maxlen=600)} for j in range(1, 7)},
+                **{
+                    j: {
+                        "current": deque(maxlen=600),
+                        "temperature": deque(maxlen=600),
+                        "power": deque(maxlen=600),
+                        "lost_steps": deque(maxlen=600),
+                    }
+                    for j in range(1, 7)
+                },
             },
         }
 
@@ -239,44 +258,21 @@ class MonitorMode(QWidget):
 
     def _load_monitoring_config(self) -> None:
         """Loads voltage, Y-axis limits, and X-axis windows from ~/.config/robotarm/arms.yaml."""
-        storage = StorageManager()
+        limits = load_monitoring_limits()
+        self.voltage_v = float(limits["voltage_v"])
+        self.y_lim_current = limits["y_lim_current"]  # type: ignore[assignment]
+        self.y_lim_current_j2 = limits["y_lim_current_j2"]  # type: ignore[assignment]
+        self.y_lim_temp = limits["y_lim_temp"]  # type: ignore[assignment]
+        self.y_lim_power_motor = limits["y_lim_power_motor"]  # type: ignore[assignment]
+        self.y_lim_power_j2 = limits["y_lim_power_j2"]  # type: ignore[assignment]
+        self.y_lim_power_total = limits["y_lim_power_total"]  # type: ignore[assignment]
+        self.y_lim_lost_steps = limits["y_lim_lost_steps"]  # type: ignore[assignment]
+
         try:
-            cfg = storage.load_config()
+            cfg = StorageManager().load_config()
         except Exception:
             cfg = {}
-
         mon_cfg = cfg.get("monitoring", {})
-        self.voltage_v = float(mon_cfg.get("voltage_v", 12.0))
-
-        gl = mon_cfg.get("graph_limits", {})
-
-        # Current limits (mA -> A)
-        curr_cfg = gl.get("current", {})
-        min_curr_a = float(curr_cfg.get("min_ma", 0.0)) / 1000.0
-        max_curr_a = float(curr_cfg.get("max_ma", 3000.0)) / 1000.0
-        self.y_lim_current = (min_curr_a, max_curr_a)
-
-        # Temperature limits (°C)
-        temp_cfg = gl.get("temperature", {})
-        self.y_lim_temp = (
-            float(temp_cfg.get("min_c", 15.0)),
-            float(temp_cfg.get("max_c", 85.0)),
-        )
-
-        # Power limits (W)
-        pwr_cfg = gl.get("power", {})
-        auto_pwr = pwr_cfg.get("auto_from_current", True)
-        if auto_pwr:
-            max_motor_w = max_curr_a * self.voltage_v
-        else:
-            max_motor_w = float(pwr_cfg.get("max_motor_w", 36.0))
-        self.y_lim_power_motor = (float(pwr_cfg.get("min_w", 0.0)), max_motor_w)
-        self.y_lim_power_total = (
-            float(pwr_cfg.get("min_w", 0.0)),
-            float(pwr_cfg.get("max_total_w", 240.0)),
-        )
-
-        # Time windows (in seconds)
         tw = mon_cfg.get("time_windows", {})
         self.time_windows_s = {
             "Last minute": float(tw.get("last_minute", 60)),
@@ -313,18 +309,20 @@ class MonitorMode(QWidget):
                     x_c, y_c = self.db.query_history_timeline(arm_name, start_t, now, joint_id=j_id, metric="current", max_points=60)
                     _, y_t = self.db.query_history_timeline(arm_name, start_t, now, joint_id=j_id, metric="temperature", max_points=60)
                     _, y_p = self.db.query_history_timeline(arm_name, start_t, now, joint_id=j_id, metric="power", max_points=60)
-                    for x, c, t, p in zip(x_c, y_c, y_t, y_p):
+                    _, y_ls = self.db.query_history_timeline(arm_name, start_t, now, joint_id=j_id, metric="lost_steps", max_points=60)
+                    for x, c, t, p, ls in zip(x_c, y_c, y_t, y_p, y_ls):
                         t_stamp = now + x
                         self._history[arm_name][j_id]["current"].append((t_stamp, c))
                         self._history[arm_name][j_id]["temperature"].append((t_stamp, t))
                         self._history[arm_name][j_id]["power"].append((t_stamp, p))
+                        self._history[arm_name][j_id]["lost_steps"].append((t_stamp, ls))
 
                 _, y_pwr = self.db.query_history_timeline(arm_name, start_t, now, joint_id=None, metric="power", max_points=60)
                 if x_c:
                     for x, p in zip(x_c, y_pwr):
                         self._history[arm_name]["total_power"].append((now + x, p))
         else:
-            # Clean baseline: robot is idle (0.0 A current, 0.0 W power, 25.0 °C ambient temp)
+            # Clean baseline: robot is idle (0.0 A current, 0.0 W power, 25.0 °C ambient temp, 0 lost steps)
             for step in range(60):
                 t_stamp = now - (60 - step) * 1.0
                 for arm_name in ("arm_a", "arm_b"):
@@ -332,6 +330,7 @@ class MonitorMode(QWidget):
                         self._history[arm_name][j_id]["current"].append((t_stamp, 0.0))
                         self._history[arm_name][j_id]["temperature"].append((t_stamp, 25.0))
                         self._history[arm_name][j_id]["power"].append((t_stamp, 0.0))
+                        self._history[arm_name][j_id]["lost_steps"].append((t_stamp, 0.0))
                     self._history[arm_name]["total_power"].append((t_stamp, 0.0))
 
     # --------------------------------------------------------------------------
@@ -405,7 +404,7 @@ class MonitorMode(QWidget):
         ctrl_bar = QHBoxLayout()
         ctrl_bar.addWidget(QLabel("Info Type:"))
         self.combo_info_type = QComboBox()
-        self.combo_info_type.addItems(["Ampere", "Temperature", "Power"])
+        self.combo_info_type.addItems(["Ampere", "Temperature", "Power", "Lost Steps"])
         self.combo_info_type.currentIndexChanged.connect(self._on_controls_changed)
         ctrl_bar.addWidget(self.combo_info_type)
 
@@ -479,7 +478,7 @@ class MonitorMode(QWidget):
 
         # Arm A Plots Column
         col_a = QVBoxLayout()
-        col_a.addWidget(QLabel(f"<b>Arm A Motors ({self.voltage_v:.0f}V NEMA 17)</b>"))
+        col_a.addWidget(QLabel(f"<b>Arm A Motors ({self.voltage_v:.0f}V NEMA 17 / J2 NEMA 23)</b>"))
         self.plots_a: List[pg.PlotWidget] = []
         self.curves_a: List[any] = []
         for i in range(6):
@@ -502,7 +501,7 @@ class MonitorMode(QWidget):
 
         # Arm B Plots Column
         col_b = QVBoxLayout()
-        col_b.addWidget(QLabel(f"<b>Arm B Motors ({self.voltage_v:.0f}V NEMA 17)</b>"))
+        col_b.addWidget(QLabel(f"<b>Arm B Motors ({self.voltage_v:.0f}V NEMA 17 / J2 NEMA 23)</b>"))
         self.plots_b: List[pg.PlotWidget] = []
         self.curves_b: List[any] = []
         for i in range(6):
@@ -595,6 +594,7 @@ class MonitorMode(QWidget):
                         self._history[arm_name][j_id]["current"].append((t_stamp, 0.0))
                         self._history[arm_name][j_id]["temperature"].append((t_stamp, 25.0))
                         self._history[arm_name][j_id]["power"].append((t_stamp, 0.0))
+                        self._history[arm_name][j_id]["lost_steps"].append((t_stamp, 0.0))
                 self._history[arm_name]["total_power"].clear()
                 for step in range(60):
                     self._history[arm_name]["total_power"].append((now - (60 - step) * 1.0, 0.0))
@@ -627,21 +627,29 @@ class MonitorMode(QWidget):
         bottom_label = spec["label"]
 
         if info_type == "ampere":
-            y_min, y_max = self.y_lim_current
             y_label = "Current (A)"
         elif info_type == "temperature":
-            y_min, y_max = self.y_lim_temp
             y_label = "Temperature (°C)"
+        elif info_type == "lost steps":
+            y_label = "Lost Steps"
         else:  # power
-            y_min, y_max = self.y_lim_power_motor
             y_label = "Power (W)"
 
-        # Set 12 motor plots limits
-        for pw in self.plots_a + self.plots_b:
-            pw.setXRange(x_min, x_max, padding=0.0)
-            pw.setYRange(y_min, y_max, padding=0.0)
-            pw.setLabel("bottom", bottom_label)
-            pw.setLabel("left", y_label)
+        # Set 12 motor plots limits (J2 uses TB6600 4500 mA / 108 W scaling)
+        for plots in (self.plots_a, self.plots_b):
+            for idx, pw in enumerate(plots):
+                if info_type == "ampere":
+                    y_min, y_max = self.y_lim_current_j2 if idx == 1 else self.y_lim_current
+                elif info_type == "temperature":
+                    y_min, y_max = self.y_lim_temp
+                elif info_type == "lost steps":
+                    y_min, y_max = self.y_lim_lost_steps
+                else:
+                    y_min, y_max = self.y_lim_power_j2 if idx == 1 else self.y_lim_power_motor
+                pw.setXRange(x_min, x_max, padding=0.0)
+                pw.setYRange(y_min, y_max, padding=0.0)
+                pw.setLabel("bottom", bottom_label)
+                pw.setLabel("left", y_label)
 
         # Set total power plots limits: ALWAYS 0 to 240 W and Total Power (W)
         tp_min, tp_max = self.y_lim_power_total
@@ -651,6 +659,10 @@ class MonitorMode(QWidget):
             pw.setLabel("bottom", bottom_label)
             pw.setLabel("left", "Total Power (W)")
 
+    def _is_real_arm(self, arm_name: str) -> bool:
+        link = self.arm_links.get(arm_name)
+        return link is not None and not isinstance(link, FakeArmLink)
+
     def on_telemetry(self, arm_name: str, response: any) -> None:
         """Slot for incoming telemetry updates from hardware or simulator."""
         now = time.time()
@@ -658,11 +670,14 @@ class MonitorMode(QWidget):
             currents = getattr(response, "currents_ma", [])
             temps = getattr(response, "temperatures_c", [])
             pwr_sum = 0.0
+            is_real = self._is_real_arm(arm_name)
 
             for i in range(min(6, len(currents))):
                 joint_id = i + 1
+                if currents[i] is None:
+                    continue
                 c_ma = float(currents[i])
-                t_c = float(temps[i]) if i < len(temps) else 25.0
+                t_c = float(temps[i]) if i < len(temps) and temps[i] is not None else 25.0
                 curr_a = c_ma / 1000.0
                 pwr_w = curr_a * self.voltage_v
                 pwr_sum += pwr_w
@@ -676,6 +691,7 @@ class MonitorMode(QWidget):
                     current_ma=c_ma,
                     voltage_v=self.voltage_v,
                     temperature_c=t_c,
+                    is_real=is_real,
                 )
 
                 hist = self._history[arm_name][joint_id]
@@ -685,10 +701,33 @@ class MonitorMode(QWidget):
 
             self._history[arm_name]["total_power"].append((now, pwr_sum))
 
+        elif isinstance(response, LostStepsResponse):
+            deltas = self.manager.ingest_lost_steps(arm_name, response.lost_steps)
+            for idx in range(min(6, len(deltas))):
+                joint_id = idx + 1
+                self._history[arm_name][joint_id]["lost_steps"].append((now, float(deltas[idx])))
+
         elif isinstance(response, PositionResponse):
             angles = response.encoder_angles_deg or response.stepper_angles_deg
             if angles:
-                self.current_angles[arm_name] = list(angles[:6])
+                prev = self.current_angles[arm_name]
+                self.current_angles[arm_name] = [
+                    float(angles[i]) if i < len(angles) and angles[i] is not None else prev[i]
+                    for i in range(6)
+                ]
+
+    def apply_compiled_health(self, report: Optional[SystemDiagnosisReport]) -> None:
+        """Apply compiled joint health statuses uniformly to all 12 MotorCards."""
+        if report is None:
+            return
+        for idx, card in enumerate(self.motor_cards_a):
+            jr = report.joints.get(("arm_a", idx + 1))
+            if jr is not None:
+                card.set_compiled_health(jr.health_state)
+        for idx, card in enumerate(self.motor_cards_b):
+            jr = report.joints.get(("arm_b", idx + 1))
+            if jr is not None:
+                card.set_compiled_health(jr.health_state)
 
     @Slot()
     def _refresh_live_data(self) -> None:
@@ -730,6 +769,9 @@ class MonitorMode(QWidget):
         elif info_type == "temperature":
             key = "temperature"
             unit = "°C"
+        elif info_type == "lost steps":
+            key = "lost_steps"
+            unit = "steps"
         else:
             key = "power"
             unit = "W"

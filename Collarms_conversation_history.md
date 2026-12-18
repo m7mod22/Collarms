@@ -4,8 +4,8 @@
 > **For any AI assistant opening this project:** Read the **Priority Index** below first. Strictly follow `P1` rules, respect `P2` architecture/workflow/preferences/mistakes, and use `P3` for current state. Consult the **Turn-by-Turn Log** for full context. After every meaningful input or successful output, append the next Turn (summarize code by what it is meant to do and its architecture—never dump raw source code) and update the Priority Index.
 
 - **Project:** Collarms Project
-- **Last Updated:** 2026-12-16T01:19:39+02:00
-- **Total Turns:** 147
+- **Last Updated:** 2026-12-19T00:35:18+02:00
+- **Total Turns:** 169
 
 ---
 
@@ -42,6 +42,19 @@
 - `[Turn 121]` Project contains zero hardcoded /home/mahmod paths in source/packaging scripts and clones directly from https://github.com/m7mod22/Collarms.git.
 - `[Turn 124]` All 12 movement command paths pass through CommandGate.check_move_viability() before dispatching to hardware/simulator.
 - `[Turn 138]` Delta Teleop UI must never actuate joint/gripper motion or manual origin resets from GUI buttons; only Start/End Operation, Arm Speed Response, Gripper Close Target %, and Enable Teleop are configured in the UI while teleop motion, gripper open/close, and active re-zeroing come strictly from the physical Delta controllers.
+- `[Turn 148]` 24V Power & Current Limits: monitoring.voltage_v=24.0; Joint 2 (NEMA 23 TB6600) Y-limit is 0-4.5 A (4500 mA) and 0-108 W, DRV8825 joints J1/J3-J6 are 0-3.0 A and 0-72 W, and Total Arm Power 7th graphs remain locked at 0-240 W.
+- `[Turn 148]` Firmware Ownership & Editable Ratios: Arduino Mega firmware (arduino_firmware/mega_arm/src/config.h) owns motor/microstep/belt/gearbox ratio variables (MOTOR_STEPS_PER_REV, JOINT_MICROSTEP_FACTOR, JOINT_BELT_RATIO, JOINT_GEARBOX_RATIO, defaultStepsPerDeg), step-to-angle conversion, and multi-turn AS5600 encoder rollover unwrapping.
+- `[Turn 148]` Strict Simulation vs Real Hardware Toggle: Options tab hosts the Simulation Mode vs Real Operation switch and persists all Options selections (hardware_mode, show_ros2_twin, terminal_mode, teach_layout, predictive_guard, expert capabilities) in arms.yaml via StorageManager.load_options/save_options. Real mode uses SerialArmLink with Protocol 2.1 verification and never silently falls back to FakeArmLink.
+- `[Turn 148]` URDF & Kinematics Preserved Until Replacement: Existing ros2_ws URDF/STL files and app/core/kinematics.py geometry were intentionally left unchanged while user prepares new robot URDFs.
+- `[Turn 150]` Options Tab Front-End Design Rule: ShowHideMode (Options tab) keeps only Title+Subtitle above self.sub_tabs (QTabWidget), with each settings category inside a dedicated QScrollArea sub-tab: Show & Hide (0), Safety Options (1), and Hardware & Ports (2).
+- `[Turn 153]` Health Compilation Cadence & Unified Sync Rule: AnalyticsMode health diagnosis compiles strictly at startup, every 1 hour (3,600,000 ms), manual Compile Now / period change, and shutdown cleanup()—never on high-rate telemetry packets; MainWindow Arm A/B toolbar badges, MonitorMode 12 MotorCards, and AnalyticsMode Health & Diagnosis all synchronize from AnalyticsMode.diagnosis_compiled.
+- `[Turn 154]` Health Analysis Real-Only Rule: TelemetryDatabase and TelemetryManager health diagnosis (compile_health_diagnosis, get_joint_time_bounds, query_slice_stats, cache fallback) MUST ignore is_real=0 rows (simulation/seed/legacy data) and evaluate only verified is_real=1 real-operation samples; graphs in MonitorMode and HistoricalGraphsPanel still plot simulation runs.
+- `[Turn 156]` Exclude Kinematics and IK deep dives from the public documentation reports (user covered them separately).
+- `[Turn 159]` Dual-Arm CAD Geometry & Zero Posture: ARM.urdf bases mount Arm A at x=-400 mm (yaw=0) facing Arm B at x=+400 mm (yaw=180) with J1 turret axes at (+/-400, 0, 0). Zero joint angles place the arm horizontal at Z=225.64 mm (total reach 830.19 mm including 200 mm gripper rod). Because stretched [0]*6 overlaps across the 800 mm gap, FakeArmLink and TwinView boot at upright ready pose ([0, 90, 0, 0, 0, 0] / [0, -90, 0, 0, 0, 0]).
+- `[Turn 160]` Non-Inverted Dual-Arm Joint Convention: Arm A and Arm B both use joint_signs=(1, 1, 1, 1, 1, 1), identical URDF joint axes, dir_invert=false, encoder.direction=1, and identical Drive horizontal-zero limits (J1 +/-200, J2 -30..+200, J3 -120..+150, J4 +/-200, J5 +/-170, J6 +/-200). Both arms boot upright at [0, +90, 0, 0, 0, 0], and Symmetric Movement q_b == q_a works directly within shared limits.
+- `[Turn 163]` Dual-Arm Joint Polarity Updated: Arm A uses joint_signs=(1,-1,-1,1,-1,1) (J2, J3, J5 inverted) and Arm B uses joint_signs=(-1,-1,-1,1,-1,1) (J1, J2, J3, J5 inverted). Both arms share J2 limits (-200, 30) with upright ready posture [0,-90,0,0,0,0] and J3 limits (-150, 120) while J1 (+/-200), J4 (+/-200), J5 (+/-170), and J6 (+/-200) remain symmetric. [supersedes: Turn 162]
+- `[Turn 164]` Dual-Arm Joint Limits & Folded Home/Start Posture: Both arms share J2 [-170.0, 30.0], J3 [-140.0, 140.0], J1/J4/J6 [-200.0, 200.0], J5 [-170.0, 170.0], and use [0.0, -170.0, 140.0, 0.0, 0.0, 0.0] via kinematics.default_ready_angles(arm_name) for BOTH startup initial angles and Home Arm / Home All / HomeCommand targets (preserving 0 deg horizontal FK reference and Turn 163 inverted directions). [supersedes: Turn 163 limits & startup pose]
+- `[Turn 166]` Dual-Arm Workcell Separation (+/-500 mm): Arm A mounts at x=-500.0 mm (URDF base mount -0.499736 m, yaw=0) and Arm B mounts at x=+500.0 mm (URDF base mount +0.499736 m, yaw=180) across ArmKinematicParams, CollisionCalculator, collision_monitor_node.py, TwinView, robot.urdf, and arms.yaml (1000 mm total span). [supersedes: Turn 159 +/-400 mm separation]
 
 ### Priority 2 — Architecture, Workflow, Preferences & Mistakes
 - `[Turn 1]` **Architecture:** Dual 6-DOF stepper-driven robotic arms on Ubuntu using proportional correction with deadband (not full PID) and AS5600 magnetic encoders.
@@ -123,6 +136,23 @@
 - `[Turn 143]` HistoricalGraphsPanel uses gap-aware TelemetryManager.query_arm_points() with bucket_s >= 1.0 s and sliding high-res chunk caching plus +-1 boundary slicing so 1-min and 10-min windows render smooth, edge-to-edge waveforms with zero artificial 0.0 spikes.
 - `[Turn 144]` **Architecture:** HistoricalGraphsPanel integrates with persisted TeleopOperationRecord entries via load_teleop_operations() (injectable operations_loader) and auto-refreshes in showEvent plus manual refresh button; selecting an operation sets Start/End bounds, switches Window to Full Range with cursor at ended_at, and resets to Custom Range on manual date edits.
 - `[Turn 144]` **Layout Constraint Preserved:** Used QComboBox.AdjustToMinimumContentsLengthWithIcon and a dedicated compact control row + wrapped lbl_op_info so long operation timestamps never widen the left mode-tabs area.
+- `[Turn 148]` Drive Hardware Joint Limits Active: Gate, arms.yaml.template, JogPanel, and firmware defaults use J1[-200,200], J2[-30,200], J3[-120,150], J4[-200,200], J5[-170,170], J6[-200,200].
+- `[Turn 149]` 3D Visualization Robot/Camera Toggle: TwinViewWidget header exposes Robot (btn_view_robot, stack index 0) and Camera (btn_view_camera, stack index 2) buttons with CameraFeedWidget lazy start/stop and offline fallback.
+- `[Turn 149]` Selectable & Persisted Device Ports in Settings: Options tab (ShowHideMode) provides combo_port_a, combo_port_b, combo_camera_port, and Refresh Ports persisting into arms.yaml (serial.arm_a.port, serial.arm_b.port, options.camera_port) and syncing live to SerialArmLink/QuadTerminalPanel/CameraFeedWidget.
+- `[Turn 151]` USB Plug Behavior in Real Operation: SerialArmLink connects on launch, mode switch, port change, or Reconnect Real Hardware click (no automatic hot-plug polling loop yet); requires Protocol 2.1 response within 2.5s and boots Mega straight to IDLE only when all 6 AS5600 encoders respond inside limits.
+- `[Turn 151]` Sim vs Real Kinematics Note: Core FK/IK/CommandGate pipeline is identical, but physical Cartesian millimeter accuracy awaits new URDF geometry (currently Gen3 d1/a2/a3/d4..d6 and older ArmKinematicParams joint bounds) and real motors use firmware Vmax/Amax trapezoidal ramps vs FakeArmLink cubic S-curve.
+- `[Turn 153]` Protocol 2.1 LOSS & Datasheet Architecture: Firmware tracks cumulative per-joint slip/corrections in JointState.lost_steps and sends CRC-8 LOSS <l1..l6> every 500 ms (and before FAULT_LOST_STEPS); TelemetryManager.ingest_lost_steps converts cumulative counts to interval deltas into telemetry_raw.lost_steps while evaluate_motor_health and compile_health_diagnosis read per-joint limits from monitoring.motor_datasheets.
+- `[Turn 154]` Schema & Source Tagging: telemetry_raw and telemetry_hourly default is_real=0 (via schema and ALTER TABLE migration for existing DBs); MonitorMode sets is_real=True only when link is not FakeArmLink, and MainWindow.set_hardware_mode resets pending lost-step/live state on mode switch.
+- `[Turn 155]` Public-presentation reports requested under documentation/reports/ split into general/ (max 3 reports) and specific/ (covering every tab, backend, and communication layer) with photo placeholders and plain, accessible language.
+- `[Turn 156]` Documentation reports target mechatronics students, professors, and organization guests using Approach A: 3 general + 12 specific modular reports + master index under documentation/reports/ with photo placeholders and plain engineering explanations grounded in live code (not stale README.md).
+- `[Turn 159]` Arm A vs Arm B Sign Inversion & Delta Specs: Arm B joints invert axis direction and limits relative to Arm A (-1 signs, dir_invert=true, encoder direction=-1) in robot.urdf, ArmKinematics.joint_signs, and arms.yaml until hardware testing. Delta controller geometry is set to Rb=130 mm, Rp=65 mm, rf=230 mm, re=230 mm (home_d=[0, 0, -340], theta_limits=[0, 90]).
+- `[Turn 161]` Repository knowledge graph persisted under graphify-out/ (graph.json, graph.html, GRAPH_REPORT.md, manifest.json, cost.json, semantic cache/); graphify-out/ is already gitignored in .gitignore.
+- `[Turn 162]` Wrist LINK6 & Mesh Rendering Pipeline: ros2_ws/src/arm_description/meshes/LINK6.STL is now a compact 512-tri clevis bridging J5 to J6 inside the LINK5 fork (test_dev/ARM/meshes/ preserved untouched as SolidWorks backup); PyVistaTwinViewport._prepare_link_mesh deduplicates STL loads, decimates >15k-tri meshes, and applies feature_angle=35.0 split normals (~80,852 tris/arm) for clean COLLARMS embossed shading and higher FPS.
+- `[Turn 167]` Direct Manual Jog Gripper Config: arms.<arm>.gripper.close_target_pct in arms.yaml controls the closing percentage (0..100) for Close Gripper in ArmJogWidget and persists edits live between YAML and the UI.
+- `[Turn 167]` Delta Teleop Suturing Preset: Go to Suturing Position button in DeltaTeleopPanel moves enabled arms via CommandGate to SUTURING_POSITION_DEG [0.0, -45.0, 110.0, 0.0, 20.0, 0.0] (~159.3 mm SAFE inter-arm separation).
+- `[Turn 168]` Mesh alignment design: ros2_ws/src/arm_description/meshes/base_link.STL is generated from untouched source test_dev/ARM/meshes/base_link.STL rotated -9.395 deg in Z around the J1 turret axis (-0.00026366, -0.075, 0.0) m, fixing X-axis symmetry in both PyVistaTwinViewport and MoveIt2/RViz2 without modifying FK/IK or URDF joint limits.
+- `[Turn 169]` Coordinated dual-arm dispatch: CommandGate.submit_synchronized_commands validates arms together, evaluates simultaneous pair trajectories (q_a(t), q_b(t)), and applies one shared effective SafetyState speed scale to all valid arms so coordinated moves like Go to Suturing Position move Arm A and Arm B at equal speed.
+- `[Turn 169]` Camera fullscreen UI: TwinViewWidget exposes btn_camera_fullscreen (visible only in Camera mode, Esc shortcut) emitting camera_fullscreen_changed(bool) wired to MainWindow.set_camera_fullscreen, which hides chrome/tabs/terminals and enters showFullScreen() on Maximize then restores saved splitter/window state on Minimize or Robot toggle.
 
 ### Priority 3 — Verified Outcomes & Current State
 - `[Turn 2]` **Completed:** Created empty repository directory tree (`app/`, `ros2_ws/`, `arduino_firmware/`, `tests/`, `packaging/`) and initialized git.
@@ -205,6 +235,27 @@
 - `[Turn 145]` **Blocked on GitHub Push:** git push origin main failed with authentication error (Invalid username or token / gh auth status shows HTTP 401: Bad credentials for m7mod22 in keyring, and SSH Permission denied (publickey)). User needs to run gh auth login -h github.com and git push origin main.
 - `[Turn 146]` **Updated README.md:** Documented the full Collarms architecture, safety zones, Delta-Pen teleoperation, Historical Graphs replay + operation jump, XDG paths, and a clean project-only directory tree excluding build artifacts, caches, and conversation history files.
 - `[Turn 147]` **Updated README.md (Detailed + Approachable):** Added 7 core Key Concepts, air-gap safety zone table, hardware/firmware/protocol deep dive, mode-by-mode UI guide, XDG storage paths, and clean project-only structure tree.
+- `[Turn 148]` Verified All Suites After Final Edit: QT_QPA_PLATFORM=offscreen bash run_tests.sh -q -> 128 passed (exit 0); arduino_firmware Python unittest -> 19 OK; test_firmware_math.cpp -> 45 C++ assertions passed.
+- `[Turn 149]` Verified targeted test suite (test_storage, test_ui_twin_view, test_ui_show_hide, test_ui_shell) -> 24 passed in 16.75s (exit 0); full run_tests.sh -q printed 131 passed, 2 warnings in 45.68s before hitting post-run 80s timeout (exit 124).
+- `[Turn 150]` Verified Options sub-tab structure, port persistence, Sim/Real switch, and UI shell sizing (test_storage, test_ui_twin_view, test_ui_show_hide, test_ui_shell -> 24 passed in 16.56s, exit 0).
+- `[Turn 153]` Verified all suites green after final edit: C++ firmware math (49 assertions, exit 0), Protocol 2.1 reference unittest (20 tests in 0.002s, exit 0), and full Collarms pytest suite via run_tests.sh -q (132 passed in 54.48s, exit 0).
+- `[Turn 154]` Verified with new simulation-exclusion tests (test_compile_health_diagnosis_ignores_simulation_data, test_analytics_period_compilation_and_shutdown, test_main_window_health_badges_remain_perfect) via full run_tests.sh -q -> 133 passed in 51.83s (exit 0).
+- `[Turn 155]` Verified 6 active UI tabs (Monitor, Manual jog, Teach, Run program, Analytics and diagnosis, Options) with 9 sub-tabs; noted program_mode.py and setup_mode.py are empty placeholders and README.md contains stale 12V/v2.0 details versus actual 24V PCB v2 dual-MCU Protocol 2.1 firmware.
+- `[Turn 156]` Created implementation_plan.md artifact awaiting explicit user approval before writing documentation/reports/.
+- `[Turn 157]` Completed 15 public-ready Collarms documentation reports (3 general + 12 specific) + master index + images/ folder under documentation/reports/, all verified against live codebase with 28 synced photo placeholders and 0 broken links.
+- `[Turn 157]` Verified AnalyticsMode now actively runs compile_health_diagnosis() against DEFAULT_MOTOR_DATASHEETS (J1/J3/J4 NEMA 17 5kg.cm, J2 NEMA 23 15kg.cm, J5/J6 NEMA 17 3kg.cm), Monitor includes Lost Steps metric, TwinViewWidget exposes Robot/Camera and 3D/2D toggles, and collision_monitor_node.py defaults to 10 Hz with -1.0 placeholder /min_distance.
+- `[Turn 158]` Converted all 16 documentation reports (README.doc + 3 general + 12 specific) into genuine Microsoft Word 97-2003 binary .doc files with embedded rendered diagrams and styled photo placeholder boxes under documentation/reports/ while keeping original .md sources intact.
+- `[Turn 159]` Verified ROS2 build (colcon build -> 4 packages finished in 1.31s, exit 0) and full Collarms pytest suite (run_tests.sh -q -> 133 passed in 55.07s, exit 0).
+- `[Turn 160]` Verified ROS2 build (colcon build -> 4 packages finished in 0.99s, exit 0) and full Collarms pytest suite (run_tests.sh -q -> 133 passed in 57.17s, exit 0).
+- `[Turn 161]` Completed /graphify build over /home/mahmod/Collarms: 162 files (~160,047 words; 59 unsupported binary/CAD/doc files omitted), 2,619 nodes, 5,902 edges, 176 labeled communities, top God Nodes CommandGate (146 edges), FakeArmLink (94), MainWindow (81), StorageManager (69), MoveJointsCommand (65), BaseArmLink (60), TelemetryManager (51), TeachMode (48), MotorTelemetrySample (44), SafetyState (42), zero import cycles, 108.0x token reduction benchmark.
+- `[Turn 162]` Verified ros2_ws rebuild (colcon build -> 5 packages finished in 2.29s), offscreen PyVista visual render (scratch/dual_arm_verified.png), and full headless test suite (./run_tests.sh -q -> 134 passed in 59.94s, exit 0).
+- `[Turn 163]` Verified URDF axes/limits (robot.urdf, joint_limits.yaml), arms.yaml configs, ROS2 rebuild (colcon build -> 5 packages in 1.48s), and full pytest suite (./run_tests.sh -q -> 134 passed in 58.03s, exit 0).
+- `[Turn 164]` Verified URDF/MoveIt bounds (robot.urdf, joint_limits.yaml), ros2_ws build (5 packages in 1.51s), and full Collarms headless pytest suite (./run_tests.sh -q -> 134 passed in 60.08s, exit 0).
+- `[Turn 165]` Organized documentation/reports/images/ into general/ (3) and specific/ (12) per-report drop folders with WHAT_GOES_HERE.txt guides covering all 28 image slots, ready for user photos to be inserted into .md and .doc reports.
+- `[Turn 166]` Verified ROS2 rebuild (colcon build -> 5 packages finished in 1.49s, exit 0) and full Collarms headless pytest suite (./run_tests.sh -q -> 134 passed in 60.61s).
+- `[Turn 167]` Verified with full Collarms headless pytest suite (./run_tests.sh -q -> 136 passed in 63.45s, including test_direct_jog_gripper_close_pct_and_yaml_persistence and test_delta_teleop_go_to_suturing_position).
+- `[Turn 168]` Verified aligned base_link.STL (7952 cells, R0 Y-span [-96.07, 96.07] mm rel J1, R2 center [-134.19, 0.12] mm rel J1), rebuilt 5 ROS2 packages via colcon build --symlink-install (1.52s), and ran ./run_tests.sh -q (136 passed in 65.61s).
+- `[Turn 169]` Added test_delta_teleop_suturing_equal_speed_for_both_arms and test_camera_mode_maximize_and_minimize_fullscreen; verified 138 passed in 148.82s via ./run_tests.sh -q.
 
 ---
 
@@ -2905,3 +2956,254 @@ Expanded README.md with a dedicated Section 1 (Key Concepts) explaining Brain/Mu
 
 **Priority Points:**
 - `[P3]` **Updated README.md (Detailed + Approachable):** Added 7 core Key Concepts, air-gap safety zone table, hardware/firmware/protocol deep dive, mode-by-mode UI guide, XDG storage paths, and clean project-only structure tree.
+
+### Turn 148 — 2026-12-17 20:45
+**User Input:**
+Aligned Collarms application, 24V power/current monitoring, Drive hardware joint limits with editable gear/belt/microstep ratios, Protocol 2.1 Mega firmware, and persisted Simulation vs Real Hardware toggle in Options while leaving current URDF/kinematics unchanged.
+
+**AI Output:**
+Replaced arduino_firmware/ with upgraded Collarms_Firmware_V1 (Protocol 2.1 CRC-8, 24V/4500mA J2 TB6600 profile, multi-turn AS5600 rollover tracking supporting +/-200 deg, and editable motor/microstep/belt/gearbox ratio variables in mega_arm/src/config.h). Adopted Protocol 2.1 across app/core (protocol.py, arm_link.py, gate.py, program.py) and scripts/arduino_simulator.py. Updated monitoring and UI to 24V, 0-4500mA / 0-108W for J2, 0-3000mA / 0-72W for DRV8825 joints, locked Total Power 0-240W, and Drive hardware joint limits (J1/J4/J6 [-200,200], J2 [-30,200], J3 [-120,150], J5 [-170,170]). Added persistent Options storage in app/core/storage.py and an Operation Mode switch (Simulation Mode vs Real Operation) in app/ui/modes/show_hide_mode.py + MainWindow.set_hardware_mode() with zero silent fallback to FakeArmLink when Real mode lacks physical Arduino Mega hardware. Verified with full Collarms pytest suite (128 passed), firmware Python tests (19 passed), and firmware C++ math tests (45 assertions passed).
+
+**Priority Points:**
+- `[P1]` 24V Power & Current Limits: monitoring.voltage_v=24.0; Joint 2 (NEMA 23 TB6600) Y-limit is 0-4.5 A (4500 mA) and 0-108 W, DRV8825 joints J1/J3-J6 are 0-3.0 A and 0-72 W, and Total Arm Power 7th graphs remain locked at 0-240 W.
+- `[P1]` Firmware Ownership & Editable Ratios: Arduino Mega firmware (arduino_firmware/mega_arm/src/config.h) owns motor/microstep/belt/gearbox ratio variables (MOTOR_STEPS_PER_REV, JOINT_MICROSTEP_FACTOR, JOINT_BELT_RATIO, JOINT_GEARBOX_RATIO, defaultStepsPerDeg), step-to-angle conversion, and multi-turn AS5600 encoder rollover unwrapping.
+- `[P1]` Strict Simulation vs Real Hardware Toggle: Options tab hosts the Simulation Mode vs Real Operation switch and persists all Options selections (hardware_mode, show_ros2_twin, terminal_mode, teach_layout, predictive_guard, expert capabilities) in arms.yaml via StorageManager.load_options/save_options. Real mode uses SerialArmLink with Protocol 2.1 verification and never silently falls back to FakeArmLink.
+- `[P1]` URDF & Kinematics Preserved Until Replacement: Existing ros2_ws URDF/STL files and app/core/kinematics.py geometry were intentionally left unchanged while user prepares new robot URDFs.
+- `[P2]` Drive Hardware Joint Limits Active: Gate, arms.yaml.template, JogPanel, and firmware defaults use J1[-200,200], J2[-30,200], J3[-120,150], J4[-200,200], J5[-170,170], J6[-200,200].
+- `[P3]` Verified All Suites After Final Edit: QT_QPA_PLATFORM=offscreen bash run_tests.sh -q -> 128 passed (exit 0); arduino_firmware Python unittest -> 19 OK; test_firmware_math.cpp -> 45 C++ assertions passed.
+
+### Turn 149 — 2026-12-17 21:08
+**User Input:**
+Added camera toggle in 3D visualization window and made camera port, Arm A port, and Arm B port selectable and persistent in Settings.
+
+**AI Output:**
+Added CameraFeedWidget (PySide6 QtMultimedia QCamera/QMediaCaptureSession/QVideoWidget with safe offscreen/missing-device fallback) and Robot/Camera header toggle buttons to TwinViewWidget in app/ui/widgets/twin_view.py. Added load_serial_ports/save_serial_ports, camera_port option persistence, list_available_serial_ports, and list_available_camera_ports in app/core/storage.py and arms.yaml.template. Added compact Arm A Port, Arm B Port, Camera Port editable dropdowns and Refresh Ports button in ShowHideMode (Options tab) wired to MainWindow.set_serial_ports, MainWindow.set_camera_port, and QuadTerminalPanel bidirectional sync.
+
+**Priority Points:**
+- `[P2]` 3D Visualization Robot/Camera Toggle: TwinViewWidget header exposes Robot (btn_view_robot, stack index 0) and Camera (btn_view_camera, stack index 2) buttons with CameraFeedWidget lazy start/stop and offline fallback.
+- `[P2]` Selectable & Persisted Device Ports in Settings: Options tab (ShowHideMode) provides combo_port_a, combo_port_b, combo_camera_port, and Refresh Ports persisting into arms.yaml (serial.arm_a.port, serial.arm_b.port, options.camera_port) and syncing live to SerialArmLink/QuadTerminalPanel/CameraFeedWidget.
+- `[P3]` Verified targeted test suite (test_storage, test_ui_twin_view, test_ui_show_hide, test_ui_shell) -> 24 passed in 16.75s (exit 0); full run_tests.sh -q printed 131 passed, 2 warnings in 45.68s before hitting post-run 80s timeout (exit 124).
+
+### Turn 150 — 2026-12-17 21:34
+**User Input:**
+Moved port selection and Simulation/Real Operation toggle into a sub-tab inside the Options tab matching the original front-end design flow.
+
+**AI Output:**
+Moved Operation Mode (Simulation vs Real Operation) and Hardware Ports (Arm A, Arm B, Camera port combos + Refresh Ports) out from above sub_tabs into a dedicated 3rd QScrollArea sub-tab ('Hardware & Ports') inside ShowHideMode.sub_tabs alongside 'Show & Hide' and 'Safety Options', preserving exact Options tab architecture and visual styling. Restored 'ROS2 3D Digital Twin' header label in TwinViewWidget alongside Robot/Camera header switchers. Verified test_storage.py, test_ui_twin_view.py, test_ui_show_hide.py, and test_ui_shell.py pass (24 passed in 16.56s, exit 0).
+
+**Priority Points:**
+- `[P1]` Options Tab Front-End Design Rule: ShowHideMode (Options tab) keeps only Title+Subtitle above self.sub_tabs (QTabWidget), with each settings category inside a dedicated QScrollArea sub-tab: Show & Hide (0), Safety Options (1), and Hardware & Ports (2).
+- `[P3]` Verified Options sub-tab structure, port persistence, Sim/Real switch, and UI shell sizing (test_storage, test_ui_twin_view, test_ui_show_hide, test_ui_shell -> 24 passed in 16.56s, exit 0).
+
+### Turn 151 — 2026-12-18 13:56
+**User Input:**
+Asked what happens when plugging the Arduino Mega in Real Operation and whether movement/kinematics performance matches simulation with the current robot model.
+
+**AI Output:**
+Explained exact Real Operation serial connection, 250000 baud Protocol 2.1 2.5s handshake, 20Hz heartbeat, AS5600 auto-sync boot behavior (IDLE vs BOOT), manual Refresh/Reconnect on post-launch USB plug-in, and compared Simulation (FakeArmLink S-curve, idealized limits) vs Real Mega (10kHz Timer1 trapezoidal accel/vmax caps, AS5600 0.5 deg deadband correction, and temporary Gen3 URDF Cartesian offset until new URDFs are integrated).
+
+**Priority Points:**
+- `[P2]` USB Plug Behavior in Real Operation: SerialArmLink connects on launch, mode switch, port change, or Reconnect Real Hardware click (no automatic hot-plug polling loop yet); requires Protocol 2.1 response within 2.5s and boots Mega straight to IDLE only when all 6 AS5600 encoders respond inside limits.
+- `[P2]` Sim vs Real Kinematics Note: Core FK/IK/CommandGate pipeline is identical, but physical Cartesian millimeter accuracy awaits new URDF geometry (currently Gen3 d1/a2/a3/d4..d6 and older ArmKinematicParams joint bounds) and real motors use firmware Vmax/Amax trapezoidal ramps vs FakeArmLink cubic S-curve.
+
+### Turn 152 — 2026-12-18 17:59
+**User Input:**
+Ask whether there is a skill for making documentation and organizing.
+
+**AI Output:**
+Checked active core skills, disabled local skill packs via skill-pack status and ~/skills-disabled/packs, and Agent Marketplace plugins/skills. Reported active helpers (graphify, writing-plans, conversation-history, ponytail-audit), disabled architecture pack skills (documentation-and-adrs, spec-driven-development, api-and-interface-design, source-driven-development, git-workflow-and-versioning) plus meta pack (find-skills), and suggested optional Notion and Obsidian marketplace plugins. Asked before enabling any skill pack.
+
+**Priority Points:**
+- `[P4]` Confirmed no dedicated standalone organizing skill is currently active; documentation-and-adrs and spec-driven-development exist locally inside the disabled architecture skill pack (512 desc tokens/turn) and Notion/Obsidian are available on the marketplace.
+
+### Turn 153 — 2026-12-18 18:06
+**User Input:**
+Approved health_diagnosis_firmware_plan.md to rebuild Analytics Health & Diagnosis sub-tab, add Arduino Mega Protocol 2.1 LOSS telemetry and Lost Steps graphs, compile datasheet + temporal trend health at startup/hourly/manual/shutdown, and unify toolbar and Monitor health badges.
+
+**AI Output:**
+Completed full end-to-end implementation: (1) Extended Mega firmware (config.h, types.h, math_utils.h, motion.cpp, protocol.h/cpp, mega_arm.ino) and PROTOCOL_2_1 / FakeArmLink / SerialArmLink / ArduinoSimulator to track cumulative lost microsteps and emit CRC-8 LOSS packets at 2 Hz plus immediate fault-edge flush. (2) Added editable monitoring.motor_datasheets (J1/3/4 NEMA 17 5kg.cm, J2 NEMA 23 15kg.cm 4500mA, J5/6 NEMA 17 3kg.cm) and monitoring.graph_limits.lost_steps to arms.yaml.template, enforced datasheet health evaluation, added telemetry_raw lost_steps aggregation and health_compilations SQLite persistence in app/core/telemetry.py, and implemented baseline-vs-recent trend compilation (1d first/last 1h vs 1w..6m first/last 24h) returning MotorHealthStatus, MotorConditionTrend, and plain-English Why. (3) Added Lost Steps plot selector and Y-axis limits to MonitorMode and HistoricalGraphsPanel, rebuilt AnalyticsMode Health & Diagnosis sub-tab with 12 JointDiagnosisCards, Period selector, Compile Now, and 1-hour timer + shutdown compile, and synced MainWindow toolbar badges and Monitor cards from AnalyticsMode.diagnosis_compiled.
+
+**Priority Points:**
+- `[P1]` Health Compilation Cadence & Unified Sync Rule: AnalyticsMode health diagnosis compiles strictly at startup, every 1 hour (3,600,000 ms), manual Compile Now / period change, and shutdown cleanup()—never on high-rate telemetry packets; MainWindow Arm A/B toolbar badges, MonitorMode 12 MotorCards, and AnalyticsMode Health & Diagnosis all synchronize from AnalyticsMode.diagnosis_compiled.
+- `[P2]` Protocol 2.1 LOSS & Datasheet Architecture: Firmware tracks cumulative per-joint slip/corrections in JointState.lost_steps and sends CRC-8 LOSS <l1..l6> every 500 ms (and before FAULT_LOST_STEPS); TelemetryManager.ingest_lost_steps converts cumulative counts to interval deltas into telemetry_raw.lost_steps while evaluate_motor_health and compile_health_diagnosis read per-joint limits from monitoring.motor_datasheets.
+- `[P3]` Verified all suites green after final edit: C++ firmware math (49 assertions, exit 0), Protocol 2.1 reference unittest (20 tests in 0.002s, exit 0), and full Collarms pytest suite via run_tests.sh -q (132 passed in 54.48s, exit 0).
+
+### Turn 154 — 2026-12-18 18:26
+**User Input:**
+Requested that health diagnosis analysis ignore telemetry stored during simulation and use only real-operation data.
+
+**AI Output:**
+Added boolean is_real source tagging (0 = simulation/seed/legacy migrated rows, 1 = real SerialArmLink telemetry) to MotorTelemetrySample and SQLite telemetry_raw / telemetry_hourly schemas with indexed lookups. Updated MonitorMode.on_telemetry to tag samples using _is_real_arm() (not isinstance FakeArmLink), added TelemetryManager.reset_live_state() on MainWindow.set_hardware_mode switches so simulation counters never bleed into real runs, and restricted TelemetryManager.compile_health_diagnosis, get_recorded_time_bounds(only_real=True), get_joint_time_bounds, query_slice_stats, and cache fallback strictly to is_real=1 while keeping simulation graphs functional.
+
+**Priority Points:**
+- `[P1]` Health Analysis Real-Only Rule: TelemetryDatabase and TelemetryManager health diagnosis (compile_health_diagnosis, get_joint_time_bounds, query_slice_stats, cache fallback) MUST ignore is_real=0 rows (simulation/seed/legacy data) and evaluate only verified is_real=1 real-operation samples; graphs in MonitorMode and HistoricalGraphsPanel still plot simulation runs.
+- `[P2]` Schema & Source Tagging: telemetry_raw and telemetry_hourly default is_real=0 (via schema and ALTER TABLE migration for existing DBs); MonitorMode sets is_real=True only when link is not FakeArmLink, and MainWindow.set_hardware_mode resets pending lost-step/live state on mode switch.
+- `[P3]` Verified with new simulation-exclusion tests (test_compile_health_diagnosis_ignores_simulation_data, test_analytics_period_compilation_and_shutdown, test_main_window_health_badges_remain_perfect) via full run_tests.sh -q -> 133 passed in 51.83s (exit 0).
+
+### Turn 155 — 2026-12-18 18:27
+**User Input:**
+Request comprehensive public-friendly documentation reports covering every tab, concept, backend module, and communication layer in Collarms, organized under documentation/reports/ with general/ (max 3) and specific/ folders plus photo placeholders; invoked /plan and /brainstorming.
+
+**AI Output:**
+Completed initial read-only audit of Collarms UI modes (6 active tabs, 9 sub-tabs), backend modules, firmware, ROS 2 workspace, and docs/. Flagged that README.md is outdated compared to the live 24V PCB v2 dual-MCU (Mega + STM32) Protocol 2.1 and 3-sub-tab Options tab codebase, and noted existing docs/ folder vs requested documentation/ folder. Started brainstorming/planning alignment before generating the implementation plan artifact.
+
+**Priority Points:**
+- `[P2]` Public-presentation reports requested under documentation/reports/ split into general/ (max 3 reports) and specific/ (covering every tab, backend, and communication layer) with photo placeholders and plain, accessible language.
+- `[P3]` Verified 6 active UI tabs (Monitor, Manual jog, Teach, Run program, Analytics and diagnosis, Options) with 9 sub-tabs; noted program_mode.py and setup_mode.py are empty placeholders and README.md contains stale 12V/v2.0 details versus actual 24V PCB v2 dual-MCU Protocol 2.1 firmware.
+
+### Turn 156 — 2026-12-18 18:44
+**User Input:**
+User clarified audience (mechatronics students, professors, organization guests), excluded Kinematics/IK from specific reports, and selected Approach A (3 general + 12 specific modular reports).
+
+**AI Output:**
+Verified live firmware/protocol/config/core module details (Protocol 2.1 at 250000 baud CRC-8, 24V PCB v2 dual-MCU Mega + STM32 Blue Pill, TCA9548A I2C mux with AS5600 encoders, Delta-Pen A8-A13/D47-D49, MG996R D46 Timer5 PWM, 3-sub-tab Options UI) and created the full Implementation Plan artifact for approval before creating any documentation files.
+
+**Priority Points:**
+- `[P1]` Exclude Kinematics and IK deep dives from the public documentation reports (user covered them separately).
+- `[P2]` Documentation reports target mechatronics students, professors, and organization guests using Approach A: 3 general + 12 specific modular reports + master index under documentation/reports/ with photo placeholders and plain engineering explanations grounded in live code (not stale README.md).
+- `[P3]` Created implementation_plan.md artifact awaiting explicit user approval before writing documentation/reports/.
+
+### Turn 157 — 2026-12-18 19:04
+**User Input:**
+User approved implementation_plan.md to generate all public documentation reports under documentation/reports/.
+
+**AI Output:**
+Generated the full Collarms public documentation library under documentation/reports/: 3 general reports, 12 specific reports (6 UI tab reports + 6 backend/3D/protocol/firmware/program/ops reports), master README.md index with 28-item Photo Capture Checklist, and images/ drop-in folder. Verified every report directly against live source code (Protocol 2.1 250000 baud CRC-8, 24V PCB v2 dual-MCU Mega + STM32, TCA9548A + AS5600, Delta-Pen A8-A13/D47-D49, MG996R D46 Timer5, Monitor Lost Steps graph, TwinView Camera/2D modes, rebuilt AnalyticsMode datasheet compiler). Passed automated checks: 3+12 count, 28/28 synced placeholders, 0 broken relative links, balanced Mermaid fences, zero stale claims, zero code dumps, zero IK math deep dives. No source code modified or committed.
+
+**Priority Points:**
+- `[P3]` Completed 15 public-ready Collarms documentation reports (3 general + 12 specific) + master index + images/ folder under documentation/reports/, all verified against live codebase with 28 synced photo placeholders and 0 broken links.
+- `[P3]` Verified AnalyticsMode now actively runs compile_health_diagnosis() against DEFAULT_MOTOR_DATASHEETS (J1/J3/J4 NEMA 17 5kg.cm, J2 NEMA 23 15kg.cm, J5/J6 NEMA 17 3kg.cm), Monitor includes Lost Steps metric, TwinViewWidget exposes Robot/Camera and 3D/2D toggles, and collision_monitor_node.py defaults to 10 Hz with -1.0 placeholder /min_distance.
+
+### Turn 158 — 2026-12-18 19:10
+**User Input:**
+User requested converting all generated documentation reports into .doc files.
+
+**AI Output:**
+Built a scratch Markdown-to-.doc converter using Graphviz dot (flowcharts, stateDiagram-v2, classDiagram), matplotlib (sequenceDiagram), styled HTML (fixed-width navy-header tables, dashed photo placeholder cards, preserved list numbering, code-aware pipe splitting, base64-embedded PNG diagrams), and LibreOffice 24.2 headless MS Word 97 conversion. Generated 16 genuine binary .doc files alongside the original .md sources (README.doc, 3 general/*.doc, 12 specific/*.doc) and visually verified rendered PDF/PNG pages.
+
+**Priority Points:**
+- `[P3]` Converted all 16 documentation reports (README.doc + 3 general + 12 specific) into genuine Microsoft Word 97-2003 binary .doc files with embedded rendered diagrams and styled photo placeholder boxes under documentation/reports/ while keeping original .md sources intact.
+
+### Turn 159 — 2026-12-18 19:12
+**User Input:**
+Extracted ARM.rar (with newly installed unrar) from workspace root into test_dev/ and integrated the new CAD URDF, STL meshes, +/-400 mm dual-arm facing layout, horizontal zero joint limits, inverted Arm B joint relationship, 200 mm gripper placeholder rod, and 130/65/230/230 mm Delta controller dimensions.
+
+**AI Output:**
+Extracted test_dev/ARM/ from ARM.rar, replaced STLs in ros2_ws/src/arm_description/meshes/ (base_link.STL, LINK2..LINK7.STL), generated dual-arm robot.urdf in ros2_ws/src/arm_description/urdf/ and app/config/ with +/-400 mm base mounts facing each other, CAD-to-horizontal zero RPY offsets so J2..J7 lie flat horizontal at q=0 deg (Z=225.64 mm, reach 830.19 mm with 200 mm gripper rod), Drive hardware limits (-200..200, -30..200, -120..150, -200..200, -170..170, -200..200), inverted Arm B axes and limits, and a 200 mm gripper rod/TCP link. Updated arm_moveit_config (robot.srdf, joint_limits.yaml), ArmKinematics with arbitrary 3D axis Rodrigues kinematics and joint_signs, DeltaKinematicParams (Rb=130, Rp=65, rf=230, re=230, home_d=-340), PyVistaTwinViewport (new STLs, +/-400 mm pedestals, 200 mm gripper rods, upright safe initial preview), CollisionCalculator, RosClientBridge, collision_monitor_node.py, FakeArmLink safe upright boot angles, arms.yaml.template, and ~/.config/robotarm/arms.yaml. Rebuilt ros2_ws with colcon build (4 packages in 1.31s) and verified full pytest suite.
+
+**Priority Points:**
+- `[P1]` Dual-Arm CAD Geometry & Zero Posture: ARM.urdf bases mount Arm A at x=-400 mm (yaw=0) facing Arm B at x=+400 mm (yaw=180) with J1 turret axes at (+/-400, 0, 0). Zero joint angles place the arm horizontal at Z=225.64 mm (total reach 830.19 mm including 200 mm gripper rod). Because stretched [0]*6 overlaps across the 800 mm gap, FakeArmLink and TwinView boot at upright ready pose ([0, 90, 0, 0, 0, 0] / [0, -90, 0, 0, 0, 0]).
+- `[P2]` Arm A vs Arm B Sign Inversion & Delta Specs: Arm B joints invert axis direction and limits relative to Arm A (-1 signs, dir_invert=true, encoder direction=-1) in robot.urdf, ArmKinematics.joint_signs, and arms.yaml until hardware testing. Delta controller geometry is set to Rb=130 mm, Rp=65 mm, rf=230 mm, re=230 mm (home_d=[0, 0, -340], theta_limits=[0, 90]).
+- `[P3]` Verified ROS2 build (colcon build -> 4 packages finished in 1.31s, exit 0) and full Collarms pytest suite (run_tests.sh -q -> 133 passed in 55.07s, exit 0).
+
+### Turn 160 — 2026-12-18 19:37
+**User Input:**
+Requested non-inverted movement so Arm A and Arm B share identical positive joint directions and Drive limits (confirming +1 on both arms, +deg pitching J2/J3 upward, and [0, +90, 0, 0, 0, 0] upright ready pose on both arms).
+
+**AI Output:**
+Removed all Arm B joint inversions so Arm A and Arm B operate identically in local joint coordinates: regenerated ros2_ws/src/arm_description/urdf/robot.urdf and app/config/robot.urdf with shared axes and Drive limits (-200..200, -30..200, -120..150, -200..200, -170..170, -200..200), updated ros2_ws/src/arm_moveit_config/config/joint_limits.yaml, set ArmKinematicParams.joint_signs=(1,1,1,1,1,1) and identical limits for both arms in app/core/kinematics.py, set [0, +90, 0, 0, 0, 0] upright ready startup angles across FakeArmLink, RosClientBridge, PyVistaTwinViewport, TwinCanvas, app/main.py, and MainWindow, updated arms.yaml.template and ~/.config/robotarm/arms.yaml (dir_invert=false, encoder direction=1 on Arm B), updated kinematics/collision/ROS pipeline tests, rebuilt ros2_ws (4 packages in 0.99s), and verified full pytest suite.
+
+**Priority Points:**
+- `[P1]` Non-Inverted Dual-Arm Joint Convention: Arm A and Arm B both use joint_signs=(1, 1, 1, 1, 1, 1), identical URDF joint axes, dir_invert=false, encoder.direction=1, and identical Drive horizontal-zero limits (J1 +/-200, J2 -30..+200, J3 -120..+150, J4 +/-200, J5 +/-170, J6 +/-200). Both arms boot upright at [0, +90, 0, 0, 0, 0], and Symmetric Movement q_b == q_a works directly within shared limits.
+- `[P3]` Verified ROS2 build (colcon build -> 4 packages finished in 0.99s, exit 0) and full Collarms pytest suite (run_tests.sh -q -> 133 passed in 57.17s, exit 0).
+
+### Turn 161 — 2026-12-18 20:06
+**User Input:**
+/graphify
+
+**AI Output:**
+Generated a persistent AST + semantic knowledge graph for the Collarms repository under graphify-out/ (gitignored) covering 162 detected files (~160,047 words across 125 code files, 35 documentation/markdown files, and 2 app brand images; 59 binary/unclassified files skipped cleanly). Built an undirected NetworkX graph of 2,619 nodes and 5,902 edges clustered into 176 labeled communities with 86% EXTRACTED and 14% INFERRED edges (zero import cycles). Regenerated GRAPH_REPORT.md and graph.json with plain-language community labels, exported standalone interactive graph.html, ran the token-reduction benchmark (108.0x average reduction per query), saved manifest.json and cost.json, and cleaned temporary intermediate files.
+
+**Priority Points:**
+- `[P2]` Repository knowledge graph persisted under graphify-out/ (graph.json, graph.html, GRAPH_REPORT.md, manifest.json, cost.json, semantic cache/); graphify-out/ is already gitignored in .gitignore.
+- `[P3]` Completed /graphify build over /home/mahmod/Collarms: 162 files (~160,047 words; 59 unsupported binary/CAD/doc files omitted), 2,619 nodes, 5,902 edges, 176 labeled communities, top God Nodes CommandGate (146 edges), FakeArmLink (94), MainWindow (81), StorageManager (69), MoveJointsCommand (65), BaseArmLink (60), TelemetryManager (51), TeachMode (48), MotorTelemetrySample (44), SafetyState (42), zero import cycles, 108.0x token reduction benchmark.
+
+### Turn 162 — 2026-12-18 20:29
+**User Input:**
+Fixed J4 false collision, J5 LINK6 glitch, improved STL mesh shading and FPS, and inverted Arm A J2 and Arm B J1.
+
+**AI Output:**
+Resolved all four hardware-twin and kinematics issues: (1) Replaced the glitched ros2_ws/src/arm_description/meshes/LINK6.STL (which SolidWorks had exported identically to the 242 mm LINK5-1 assembly causing wild wrist detachment on J5 and false MoveIt LINK3<->LINK6 collisions on J4) with a compact 512-triangle wrist clevis spanning J5 to J6 inside the LINK5 fork and added LINK3<->LINK5 and LINK3<->LINK6 disable_collisions pairs in ros2_ws/src/arm_moveit_config/config/robot.srdf so J4 rotation never false-triggers self-collision. (2) Optimized PyVistaTwinViewport mesh loading in app/ui/widgets/twin_view.py (_prepare_link_mesh) to load each STL once, weld/triangulate, decimate high-poly meshes (>15k tris by 45%, cutting total triangles per arm from 173,518 to 80,852), compute feature-split normals (35 deg) to eliminate dark triangular Phong streaks around embossed COLLARMS lettering, and share geometry across both arms. (3) Inverted Arm A J2 (joint_signs=(1,-1,1,1,1,1), limits=(-200,30), upright ready=[0,-90,0,0,0,0]) and Arm B J1 (joint_signs=(-1,1,1,1,1,1), ready=[0,90,0,0,0,0]) consistently across kinematics.py (with default_ready_angles, shoulder-centered IK max_reach, and per-joint _solve_seed signs), gate.py, arm_link.py, ros_client.py, main_window.py, main.py, robot.urdf, joint_limits.yaml, arms.yaml.template, and ~/.config/robotarm/arms.yaml. Rebuilt ros2_ws (5 packages) and verified all 134 pytest tests pass.
+
+**Priority Points:**
+- `[P1]` Dual-Arm Joint Polarity (Arm A J2 & Arm B J1 Inverted): Arm A uses joint_signs=(1,-1,1,1,1,1) with J2 limits (-200.0, 30.0) and upright ready [0,-90,0,0,0,0] (dir_invert=true, encoder.direction=-1 on J2); Arm B uses joint_signs=(-1,1,1,1,1,1) with J2 limits (-30.0, 200.0) and upright ready [0,90,0,0,0,0] (dir_invert=true, encoder.direction=-1 on J1). Helper kinematics.default_ready_angles(arm_name) is the single source of truth across FakeArmLink, RosClientBridge, PyVistaTwinViewport, TwinCanvas, main.py, and MainWindow.
+- `[P2]` Wrist LINK6 & Mesh Rendering Pipeline: ros2_ws/src/arm_description/meshes/LINK6.STL is now a compact 512-tri clevis bridging J5 to J6 inside the LINK5 fork (test_dev/ARM/meshes/ preserved untouched as SolidWorks backup); PyVistaTwinViewport._prepare_link_mesh deduplicates STL loads, decimates >15k-tri meshes, and applies feature_angle=35.0 split normals (~80,852 tris/arm) for clean COLLARMS embossed shading and higher FPS.
+- `[P3]` Verified ros2_ws rebuild (colcon build -> 5 packages finished in 2.29s), offscreen PyVista visual render (scratch/dual_arm_verified.png), and full headless test suite (./run_tests.sh -q -> 134 passed in 59.94s, exit 0).
+
+### Turn 163 — 2026-12-18 21:45
+**User Input:**
+arm a: j3 invert, j5 invert; arm b: invert j2, j3, j5
+
+**AI Output:**
+Updated per-arm joint polarity in ArmKinematicParams (app/core/kinematics.py) so Arm A uses joint_signs=(1,-1,-1,1,-1,1) (J2, J3, J5 inverted) and Arm B uses joint_signs=(-1,-1,-1,1,-1,1) (J1, J2, J3, J5 inverted). Aligned horizontal-zero limits across both arms (J2 -200..+30 deg with shared upright ready pose [0,-90,0,0,0,0] via default_ready_angles, J3 -150..+120 deg, J5 symmetric +/-170 deg), flipped the corresponding URDF axes/limits in ros2_ws/src/arm_description/urdf/robot.urdf and ros2_ws/src/arm_moveit_config/config/joint_limits.yaml, and updated dir_invert and encoder.direction in app/config/arms.yaml.template and ~/.config/robotarm/arms.yaml. Rebuilt ros2_ws (5 packages in 1.48s) and verified all 134 pytest tests pass.
+
+**Priority Points:**
+- `[P1]` Dual-Arm Joint Polarity Updated: Arm A uses joint_signs=(1,-1,-1,1,-1,1) (J2, J3, J5 inverted) and Arm B uses joint_signs=(-1,-1,-1,1,-1,1) (J1, J2, J3, J5 inverted). Both arms share J2 limits (-200, 30) with upright ready posture [0,-90,0,0,0,0] and J3 limits (-150, 120) while J1 (+/-200), J4 (+/-200), J5 (+/-170), and J6 (+/-200) remain symmetric. [supersedes: Turn 162]
+- `[P3]` Verified URDF axes/limits (robot.urdf, joint_limits.yaml), arms.yaml configs, ROS2 rebuild (colcon build -> 5 packages in 1.48s), and full pytest suite (./run_tests.sh -q -> 134 passed in 58.03s, exit 0).
+
+### Turn 164 — 2026-12-18 22:43
+**User Input:**
+Set both arms startup and homing position to [0, -170, 140, 0, 0, 0] with J2 max fold limit changed from 175/200 to -170..30 and J3 range changed to -140..140; apply to both startup and Home Arm / Home All buttons.
+
+**AI Output:**
+Updated both arms to use [-170.0, 30.0] deg limits on J2 (replacing -200..30), [-140.0, 140.0] deg limits on J3, and [0.0, -170.0, 140.0, 0.0, 0.0, 0.0] as both the startup initial posture and the Home Arm / Home All / HomeCommand target while preserving horizontal 0 deg FK zero and Turn 163 movement directions. Updated kinematics.default_ready_angles, ArmKinematicParams, CommandGate (check_command_viability and home_arm dispatching MoveJointsCommand or HomeCommand to default_ready_angles), FakeArmLink.send(HomeCommand), MainWindow and ArmJogWidget home callbacks and tooltips, URDF/MoveIt limits (robot.urdf, joint_limits.yaml), and hardware configs (arms.yaml.template, ~/.config/robotarm/arms.yaml). Rebuilt ros2_ws (5 packages) and verified all 134 pytest tests pass.
+
+**Priority Points:**
+- `[P1]` Dual-Arm Joint Limits & Folded Home/Start Posture: Both arms share J2 [-170.0, 30.0], J3 [-140.0, 140.0], J1/J4/J6 [-200.0, 200.0], J5 [-170.0, 170.0], and use [0.0, -170.0, 140.0, 0.0, 0.0, 0.0] via kinematics.default_ready_angles(arm_name) for BOTH startup initial angles and Home Arm / Home All / HomeCommand targets (preserving 0 deg horizontal FK reference and Turn 163 inverted directions). [supersedes: Turn 163 limits & startup pose]
+- `[P3]` Verified URDF/MoveIt bounds (robot.urdf, joint_limits.yaml), ros2_ws build (5 packages in 1.51s), and full Collarms headless pytest suite (./run_tests.sh -q -> 134 passed in 60.08s, exit 0).
+
+### Turn 165 — 2026-12-18 22:43
+**User Input:**
+Requested general/ and specific/ subfolders inside documentation/reports/images/ with a dedicated folder per report file to drop images for later insertion.
+
+**AI Output:**
+Created documentation/reports/images/general/ (3 report folders) and documentation/reports/images/specific/ (12 report folders), each containing a plain-text WHAT_GOES_HERE.txt listing its exact photo slots, capture notes, and captions (28 slots total), and updated images/README.md with the full folder-to-image map.
+
+**Priority Points:**
+- `[P3]` Organized documentation/reports/images/ into general/ (3) and specific/ (12) per-report drop folders with WHAT_GOES_HERE.txt guides covering all 28 image slots, ready for user photos to be inserted into .md and .doc reports.
+
+### Turn 166 — 2026-12-18 22:58
+**User Input:**
+change the distance between both robots to 500 mm from center.
+
+**AI Output:**
+Updated both robot mounting bases from +/-400 mm to +/-500 mm from workcell center (1000 mm total separation) across ArmKinematicParams (app/core/kinematics.py), CollisionCalculator (app/core/ros_client.py), ROS2 collision_monitor_node.py, PyVistaTwinViewport and TwinCanvas pedestals/camera framing (app/ui/widgets/twin_view.py), dual-arm URDF mounts (-0.499736/+0.499736 m in ros2_ws/src/arm_description/urdf/robot.urdf), arms.yaml.template, ~/.config/robotarm/arms.yaml, and updated unit test expectations (test_storage.py, test_collision_and_ros.py, test_ros2_dual_arm_pipeline.py). Rebuilt ros2_ws (5 packages in 1.49s) and verified all 134 pytest tests pass.
+
+**Priority Points:**
+- `[P1]` Dual-Arm Workcell Separation (+/-500 mm): Arm A mounts at x=-500.0 mm (URDF base mount -0.499736 m, yaw=0) and Arm B mounts at x=+500.0 mm (URDF base mount +0.499736 m, yaw=180) across ArmKinematicParams, CollisionCalculator, collision_monitor_node.py, TwinView, robot.urdf, and arms.yaml (1000 mm total span). [supersedes: Turn 159 +/-400 mm separation]
+- `[P3]` Verified ROS2 rebuild (colcon build -> 5 packages finished in 1.49s, exit 0) and full Collarms headless pytest suite (./run_tests.sh -q -> 134 passed in 60.61s).
+
+### Turn 167 — 2026-12-18 23:14
+**User Input:**
+Added Close Gripper button + YAML-persisted closing percentage in Direct Manual Jog tab, and Go to Suturing Position button ([0, -45, 110, 0, 20, 0]) in Delta Teleop tab.
+
+**AI Output:**
+Added a Gripper Control group inside ArmJogWidget (app/ui/widgets/jog_panel.py) with Close Gripper, a Close % spinbox (0..100%) synced with arms.<arm>.gripper.close_target_pct in app/config/arms.yaml.template and ~/.config/robotarm/arms.yaml, an Open (100%) button, and a live position badge routing GripperCommand through CommandGate. Added a Go to Suturing Position button in DeltaTeleopPanel (app/ui/widgets/delta_teleop_panel.py) commanding enabled arms through CommandGate to [0.0, -45.0, 110.0, 0.0, 20.0, 0.0] (159.3 mm SAFE inter-arm clearance at +/-500 mm spacing). Also synced HomeCommand target tracking in gate.py with default_ready_angles(). Verified with 2 new regression tests in test_ui_jog.py and test_ui_delta_teleop.py (136 passed in 63.45s).
+
+**Priority Points:**
+- `[P2]` Direct Manual Jog Gripper Config: arms.<arm>.gripper.close_target_pct in arms.yaml controls the closing percentage (0..100) for Close Gripper in ArmJogWidget and persists edits live between YAML and the UI.
+- `[P2]` Delta Teleop Suturing Preset: Go to Suturing Position button in DeltaTeleopPanel moves enabled arms via CommandGate to SUTURING_POSITION_DEG [0.0, -45.0, 110.0, 0.0, 20.0, 0.0] (~159.3 mm SAFE inter-arm separation).
+- `[P3]` Verified with full Collarms headless pytest suite (./run_tests.sh -q -> 136 passed in 63.45s, including test_direct_jog_gripper_close_pct_and_yaml_persistence and test_delta_teleop_go_to_suturing_position).
+
+### Turn 168 — 2026-12-18 23:24
+**User Input:**
+the two robots base_links isnt aligned with the x axis and tilted fix it
+
+**AI Output:**
+Measured base_link.STL geometry in CAD/URDF frame and found a +9.395 deg yaw offset around the J1 turret axis while top and bottom planes were already flat in Z. Re-aligned ros2_ws/src/arm_description/meshes/base_link.STL by rotating -9.395 deg around the J1 turret Z-axis from the untouched test_dev/ARM/meshes/base_link.STL source so both Arm A (-500 mm) and Arm B (+500 mm) bases align symmetrically along the X-axis in both PyVista 3D Twin and ROS2/MoveIt2/RViz2 without altering J1-J6 kinematics or URDF joint limits. Rebuilt all 5 ROS2 packages and verified 136 headless pytest tests pass.
+
+**Priority Points:**
+- `[P2]` Mesh alignment design: ros2_ws/src/arm_description/meshes/base_link.STL is generated from untouched source test_dev/ARM/meshes/base_link.STL rotated -9.395 deg in Z around the J1 turret axis (-0.00026366, -0.075, 0.0) m, fixing X-axis symmetry in both PyVistaTwinViewport and MoveIt2/RViz2 without modifying FK/IK or URDF joint limits.
+- `[P3]` Verified aligned base_link.STL (7952 cells, R0 Y-span [-96.07, 96.07] mm rel J1, R2 center [-134.19, 0.12] mm rel J1), rebuilt 5 ROS2 packages via colcon build --symlink-install (1.52s), and ran ./run_tests.sh -q (136 passed in 65.61s).
+
+### Turn 169 — 2026-12-19 00:35
+**User Input:**
+why going to stuturing mode arm a is faster than arm b?? fix that , also in the camera mode make a minimize and maxmize mode that takes full screen.
+
+**AI Output:**
+Fixed dual-arm speed asymmetry during Go to Suturing Position by adding CommandGate.submit_synchronized_commands so both arms are collision-checked simultaneously across their joint trajectories and receive an identical safety speed scale rather than Arm A running at full speed against stationary Arm B while Arm B gets throttled to 0.6x against already-moving Arm A. Added a Camera-mode Maximize/Minimize full-screen toggle (plus Esc shortcut and automatic restore on switching back to Robot view) across TwinViewWidget and MainWindow, hiding mode tabs, terminals, toolbars, status bar, and viewport footer in full screen and restoring exact prior workspace geometry when minimized. Added regression tests covering synchronized suturing speed and full-screen camera toggling; all 138 headless pytest tests pass.
+
+**Priority Points:**
+- `[P2]` Coordinated dual-arm dispatch: CommandGate.submit_synchronized_commands validates arms together, evaluates simultaneous pair trajectories (q_a(t), q_b(t)), and applies one shared effective SafetyState speed scale to all valid arms so coordinated moves like Go to Suturing Position move Arm A and Arm B at equal speed.
+- `[P2]` Camera fullscreen UI: TwinViewWidget exposes btn_camera_fullscreen (visible only in Camera mode, Esc shortcut) emitting camera_fullscreen_changed(bool) wired to MainWindow.set_camera_fullscreen, which hides chrome/tabs/terminals and enters showFullScreen() on Maximize then restores saved splitter/window state on Minimize or Robot toggle.
+- `[P3]` Added test_delta_teleop_suturing_equal_speed_for_both_arms and test_camera_mode_maximize_and_minimize_fullscreen; verified 138 passed in 148.82s via ./run_tests.sh -q.

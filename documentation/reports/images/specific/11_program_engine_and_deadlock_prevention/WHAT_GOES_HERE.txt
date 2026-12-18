@@ -1,0 +1,9 @@
+Drop images for: specific/11_program_engine_and_deadlock_prevention.md (and .doc)
+============================================================
+
+Suggested filenames (any clear image name works if you only have 1-2 photos,
+or use these exact names for instant automatic placement):
+
+1. sub_11_deadlock_example.png
+   What to capture: Screenshot of the deadlock_dialog.py warning popup triggered by a mutual Wait for other arm test program (or a photographed whiteboard sketch of a valid vs. deadlocked two-lane flow).
+   Caption: Figure 1 — ProgramValidator catching a circular wait dependency before either arm is allowed to move.

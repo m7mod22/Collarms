@@ -100,9 +100,12 @@ class HistoricalGraphsPanel(QWidget):
         limits = load_monitoring_limits()
         self.voltage_v: float = float(limits["voltage_v"])
         self.y_lim_current: Tuple[float, float] = limits["y_lim_current"]  # type: ignore[assignment]
+        self.y_lim_current_j2: Tuple[float, float] = limits["y_lim_current_j2"]  # type: ignore[assignment]
         self.y_lim_temp: Tuple[float, float] = limits["y_lim_temp"]  # type: ignore[assignment]
         self.y_lim_power_motor: Tuple[float, float] = limits["y_lim_power_motor"]  # type: ignore[assignment]
+        self.y_lim_power_j2: Tuple[float, float] = limits["y_lim_power_j2"]  # type: ignore[assignment]
         self.y_lim_power_total: Tuple[float, float] = limits["y_lim_power_total"]  # type: ignore[assignment]
+        self.y_lim_lost_steps: Tuple[float, float] = limits["y_lim_lost_steps"]  # type: ignore[assignment]
 
         # Sliding high-res chunk cache (keeps 1-min and 10-min windows sharp across multi-day ranges)
         self._cache_bounds: Optional[Tuple[float, float]] = None
@@ -154,7 +157,7 @@ class HistoricalGraphsPanel(QWidget):
 
         row1.addWidget(QLabel("Info Type:"))
         self.combo_info_type = QComboBox()
-        self.combo_info_type.addItems(["Ampere", "Temperature", "Power"])
+        self.combo_info_type.addItems(["Ampere", "Temperature", "Power", "Lost Steps"])
         self.combo_info_type.currentIndexChanged.connect(self._on_params_changed)
         row1.addWidget(self.combo_info_type)
 
@@ -538,6 +541,8 @@ class HistoricalGraphsPanel(QWidget):
             return "current"
         if info == "temperature":
             return "temperature"
+        if info == "lost steps":
+            return "lost_steps"
         return "power"
 
     def _apply_axes_limits(self) -> None:
@@ -554,20 +559,28 @@ class HistoricalGraphsPanel(QWidget):
         x_max = 0.0
 
         if info == "ampere":
-            y_min, y_max = self.y_lim_current
             y_label = "Current (A)"
         elif info == "temperature":
-            y_min, y_max = self.y_lim_temp
             y_label = "Temperature (°C)"
+        elif info == "lost steps":
+            y_label = "Lost Steps"
         else:
-            y_min, y_max = self.y_lim_power_motor
             y_label = "Power (W)"
 
-        for pw in self.plots_a + self.plots_b:
-            pw.setXRange(x_min, x_max, padding=0.0)
-            pw.setYRange(y_min, y_max, padding=0.0)
-            pw.setLabel("bottom", bottom_label)
-            pw.setLabel("left", y_label)
+        for plots in (self.plots_a, self.plots_b):
+            for idx, pw in enumerate(plots):
+                if info == "ampere":
+                    y_min, y_max = self.y_lim_current_j2 if idx == 1 else self.y_lim_current
+                elif info == "temperature":
+                    y_min, y_max = self.y_lim_temp
+                elif info == "lost steps":
+                    y_min, y_max = self.y_lim_lost_steps
+                else:
+                    y_min, y_max = self.y_lim_power_j2 if idx == 1 else self.y_lim_power_motor
+                pw.setXRange(x_min, x_max, padding=0.0)
+                pw.setYRange(y_min, y_max, padding=0.0)
+                pw.setLabel("bottom", bottom_label)
+                pw.setLabel("left", y_label)
 
         tp_min, tp_max = self.y_lim_power_total
         for pw in (self.total_power_plot_a, self.total_power_plot_b):

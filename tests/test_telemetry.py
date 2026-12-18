@@ -37,8 +37,8 @@ class TestHealthEvaluator:
         status = evaluate_motor_health(sample)
         assert status == MotorHealthStatus.PERFECT
 
-    def test_default_health_is_perfect_for_now(self):
-        # By default, all motor telemetry samples evaluate to PERFECT and OPTIMAL
+    def test_datasheet_health_thresholds_active(self):
+        # Active datasheet limits classify overtemp/high current accurately while opt-out override remains supported
         sample_faulty_candidate = MotorTelemetrySample(
             arm="arm_b",
             joint_id=1,
@@ -49,9 +49,23 @@ class TestHealthEvaluator:
             temperature_c=85.0,
             lost_steps=15,
         )
-        assert evaluate_motor_health(sample_faulty_candidate) == MotorHealthStatus.PERFECT
-        sys_status, reason = evaluate_system_health([MotorHealthStatus.FAULTY])
-        assert sys_status == SystemHealthStatus.OPTIMAL
+        assert evaluate_motor_health(sample_faulty_candidate) == MotorHealthStatus.FAULTY
+        assert evaluate_motor_health(sample_faulty_candidate, enforce_thresholds=False) == MotorHealthStatus.PERFECT
+        sys_status, _ = evaluate_system_health([MotorHealthStatus.FAULTY])
+        assert sys_status == SystemHealthStatus.CRITICAL
+
+        # Joint 2 is NEMA 23 (15 kg.cm) up to 4500 mA max, whereas J1 NEMA 17 max is 2600 mA
+        j2_heavy = MotorTelemetrySample(
+            arm="arm_a",
+            joint_id=2,
+            target_deg=0.0,
+            actual_deg=0.0,
+            current_ma=3600.0,
+            voltage_v=24.0,
+            temperature_c=45.0,
+            lost_steps=0,
+        )
+        assert evaluate_motor_health(j2_heavy) == MotorHealthStatus.GOOD
 
     def test_good_health_moderate_temp(self):
         sample = MotorTelemetrySample(
@@ -486,4 +500,228 @@ class TestTelemetryManager:
         t_all, j_all, _ = mgr.query_arm_points("arm_a", t0, t1 + 60.0, metric="current", max_points=450)
         assert min(j_all[1]) == pytest.approx(0.0, abs=1e-6)
         assert max(j_all[1]) == pytest.approx(1.5, abs=0.05)
+        mgr.stop()
+
+
+def test_load_monitoring_limits_24v_and_j2_4500ma():
+    from app.core.telemetry import load_monitoring_limits
+
+    limits = load_monitoring_limits()
+    assert limits["voltage_v"] == pytest.approx(24.0)
+    assert limits["y_lim_current"] == pytest.approx((0.0, 3.0))
+    assert limits["y_lim_current_j2"] == pytest.approx((0.0, 4.5))
+    assert limits["y_lim_power_motor"] == pytest.approx((0.0, 72.0))
+    assert limits["y_lim_power_j2"] == pytest.approx((0.0, 108.0))
+    assert limits["y_lim_power_total"] == pytest.approx((0.0, 240.0))
+    assert limits["y_lim_lost_steps"] == pytest.approx((0.0, 50.0))
+
+
+def test_lost_steps_ingestion_and_graph_queries(temp_db_path):
+    mgr = TelemetryManager(db_path=temp_db_path)
+    try:
+        # Cumulative hardware counts: first packet +3 on J1, +5 on J2; second adds +2 on J2
+        d1 = mgr.ingest_lost_steps("arm_a", [3, 5, 0, 0, 0, 0])
+        assert d1 == [3, 5, 0, 0, 0, 0]
+        s_j2 = mgr.record_telemetry("arm_a", 2, 0.0, 0.0, 2000.0, temperature_c=40.0)
+        assert s_j2.lost_steps == 5
+
+        d2 = mgr.ingest_lost_steps("arm_a", [3, 7, 0, 0, 0, 0])
+        assert d2 == [0, 2, 0, 0, 0, 0]
+        s_j2_next = mgr.record_telemetry("arm_a", 2, 0.0, 0.0, 2100.0, temperature_c=41.0)
+        assert s_j2_next.lost_steps == 2
+
+        mgr.flush()
+        now = time.time()
+        _, y_ls = mgr.query_timeline("arm_a", now - 60.0, now + 5.0, joint_id=2, metric="lost_steps")
+        assert sum(y_ls) >= 5.0
+    finally:
+        mgr.stop()
+
+
+def test_compile_health_diagnosis_trends_and_persistence(temp_db_path):
+    from app.core.telemetry import MotorConditionTrend
+
+    mgr = TelemetryManager(db_path=temp_db_path)
+    try:
+        now = 1_700_000_000.0
+        day_start = now - 86400.0
+        week_start = now - 7 * 86400.0
+        batch = []
+
+        # Joint 1 on arm_a: healthy early 1h (35C, 800mA, 0 lost) -> last 1h extremely degrading (68C, 2100mA, 20 lost steps)
+        for i in range(6):
+            batch.append(
+                MotorTelemetrySample(
+                    arm="arm_a",
+                    joint_id=1,
+                    target_deg=0.0,
+                    actual_deg=0.0,
+                    current_ma=800.0,
+                    temperature_c=35.0,
+                    lost_steps=0,
+                    timestamp=day_start + 300.0 + i * 300.0,
+                    is_real=True,
+                )
+            )
+            batch.append(
+                MotorTelemetrySample(
+                    arm="arm_a",
+                    joint_id=1,
+                    target_deg=0.0,
+                    actual_deg=0.2,
+                    current_ma=2100.0,
+                    temperature_c=68.0,
+                    lost_steps=4,
+                    timestamp=now - 3000.0 + i * 300.0,
+                    is_real=True,
+                )
+            )
+
+        # Joint 3 on arm_b over 1 week: Day 1 hot (58C) -> Day 7 cooler (36C) => HEALTHIER
+        for i in range(4):
+            batch.append(
+                MotorTelemetrySample(
+                    arm="arm_b",
+                    joint_id=3,
+                    target_deg=0.0,
+                    actual_deg=0.0,
+                    current_ma=1400.0,
+                    temperature_c=58.0,
+                    lost_steps=0,
+                    timestamp=week_start + 3600.0 + i * 3600.0,
+                    is_real=True,
+                )
+            )
+            batch.append(
+                MotorTelemetrySample(
+                    arm="arm_b",
+                    joint_id=3,
+                    target_deg=0.0,
+                    actual_deg=0.0,
+                    current_ma=900.0,
+                    temperature_c=36.0,
+                    lost_steps=0,
+                    timestamp=now - 72000.0 + i * 3600.0,
+                    is_real=True,
+                )
+            )
+
+        mgr.db.insert_raw_batch(batch)
+
+        rep_1d = mgr.compile_health_diagnosis(period_key="1d", reference_ts=now)
+        j1_a = rep_1d.joints[("arm_a", 1)]
+        assert j1_a.condition_trend == MotorConditionTrend.EXTREMELY_DEGRADING
+        assert j1_a.health_state in (MotorHealthStatus.POOR, MotorHealthStatus.FAULTY)
+        assert "68.0" in j1_a.why or "rose" in j1_a.why
+        assert rep_1d.arm_a_status in (SystemHealthStatus.WARNING, SystemHealthStatus.CRITICAL)
+
+        rep_1w = mgr.compile_health_diagnosis(period_key="1w", reference_ts=now)
+        j3_b = rep_1w.joints[("arm_b", 3)]
+        assert j3_b.condition_trend == MotorConditionTrend.HEALTHIER
+        assert j3_b.health_state == MotorHealthStatus.PERFECT
+
+        # Reload persisted report directly from SQLite health_compilations
+        mgr2 = TelemetryManager(db_path=temp_db_path)
+        try:
+            loaded = mgr2.get_latest_compiled_diagnosis()
+            assert loaded is not None
+            assert loaded.period_key == "1w"
+            assert loaded.joints[("arm_b", 3)].condition_trend == MotorConditionTrend.HEALTHIER
+        finally:
+            mgr2.stop()
+    finally:
+        mgr.stop()
+
+
+def test_compile_health_diagnosis_ignores_simulation_data(temp_db_path):
+    """Simulation samples (is_real=False) stored in history.db must never affect Health & Diagnosis."""
+    from app.core.telemetry import MotorConditionTrend
+
+    mgr = TelemetryManager(db_path=temp_db_path)
+    try:
+        now = 1_700_000_000.0
+        day_start = now - 86400.0
+
+        # 1. Store severe FAULTY/overtemp telemetry marked as simulation (is_real=False) + live sim cache
+        sim_batch = []
+        for i in range(5):
+            sim_batch.append(
+                MotorTelemetrySample(
+                    arm="arm_a",
+                    joint_id=1,
+                    target_deg=0.0,
+                    actual_deg=5.0,
+                    current_ma=2800.0,
+                    temperature_c=90.0,
+                    lost_steps=25,
+                    timestamp=day_start + 600.0 + i * 60.0,
+                    is_real=False,
+                )
+            )
+            sim_batch.append(
+                MotorTelemetrySample(
+                    arm="arm_a",
+                    joint_id=1,
+                    target_deg=0.0,
+                    actual_deg=5.0,
+                    current_ma=2850.0,
+                    temperature_c=92.0,
+                    lost_steps=30,
+                    timestamp=now - 1200.0 + i * 60.0,
+                    is_real=False,
+                )
+            )
+        mgr.db.insert_raw_batch(sim_batch)
+        mgr.record_telemetry("arm_a", 1, 0.0, 0.0, 2900.0, temperature_c=95.0, lost_steps=50, is_real=False)
+
+        # Graph timeline queries STILL see stored simulation samples
+        _, y_sim_temp = mgr.query_timeline("arm_a", now - 3600.0, now + 5.0, joint_id=1, metric="temperature")
+        assert max(y_sim_temp) >= 85.0
+
+        # Health Diagnosis analysis MUST ignore all simulation data
+        rep_sim_only = mgr.compile_health_diagnosis(period_key="1d", reference_ts=now)
+        j1_sim = rep_sim_only.joints[("arm_a", 1)]
+        assert j1_sim.sample_count == 0
+        assert j1_sim.health_state == MotorHealthStatus.PERFECT
+        assert j1_sim.condition_trend == MotorConditionTrend.STABLE
+        assert "simulation data ignored" in j1_sim.why.lower()
+        assert rep_sim_only.overall_status == SystemHealthStatus.OPTIMAL
+
+        # 2. Add healthy real-operation samples (is_real=True): analysis uses ONLY the real samples
+        real_batch = [
+            MotorTelemetrySample(
+                arm="arm_a",
+                joint_id=1,
+                target_deg=0.0,
+                actual_deg=0.0,
+                current_ma=780.0,
+                temperature_c=34.0,
+                lost_steps=0,
+                timestamp=day_start + 500.0 + i * 60.0,
+                is_real=True,
+            )
+            for i in range(4)
+        ] + [
+            MotorTelemetrySample(
+                arm="arm_a",
+                joint_id=1,
+                target_deg=0.0,
+                actual_deg=0.0,
+                current_ma=810.0,
+                temperature_c=35.0,
+                lost_steps=0,
+                timestamp=now - 1000.0 + i * 60.0,
+                is_real=True,
+            )
+            for i in range(4)
+        ]
+        mgr.db.insert_raw_batch(real_batch)
+
+        rep_mixed = mgr.compile_health_diagnosis(period_key="1d", reference_ts=now)
+        j1_mixed = rep_mixed.joints[("arm_a", 1)]
+        assert j1_mixed.sample_count == 8  # Only the 8 real rows, never the 10 sim rows
+        assert j1_mixed.health_state == MotorHealthStatus.PERFECT
+        assert j1_mixed.condition_trend == MotorConditionTrend.STABLE
+        assert j1_mixed.recent_temp_c == pytest.approx(35.0, abs=0.2)
+    finally:
         mgr.stop()

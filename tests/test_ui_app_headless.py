@@ -85,14 +85,14 @@ def test_homing_and_telemetry_syncs_manual_jog_sliders():
     assert jog_widget_a.joint_val_labels[1].text() == "Cur: -30.0°"
 
     window.btn_home_all.click()
-    assert jog_widget_a.joint_sliders[1].value() == 0
-    assert jog_widget_a.joint_val_labels[1].text() == "Cur: 0.0°"
+    assert jog_widget_a.joint_sliders[1].value() == -170
+    assert jog_widget_a.joint_sliders[2].value() == 140
+    assert jog_widget_a.joint_val_labels[1].text() == "Cur: -170.0°"
 
     # 4. Incoming encoder telemetry packet from physical robot or simulator MUST move sliders
     packet = PositionResponse(
         stepper_angles_deg=[15.0, -25.0, 35.0, -45.0, 55.0, -65.0],
         encoder_angles_deg=[15.0, -25.0, 35.0, -45.0, 55.0, -65.0],
-        seq=101,
     )
     window._on_telemetry_received("arm_a", packet)
     assert jog_widget_a.joint_sliders[0].value() == 15
